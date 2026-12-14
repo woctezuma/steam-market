@@ -5,6 +5,7 @@ target-version = "py313"
 select = ["ALL"]
 ignore = [
     "A004",
+    "ANN401",
     "C901",
     "COM812",
     "CPY001",

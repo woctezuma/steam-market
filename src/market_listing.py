@@ -15,8 +15,11 @@ from src.personal_info import (
 )
 from src.utils import (
     LISTING_TIMEOUT_IN_SECONDS,
+    find_first_string_containing,
+    find_first_value_for_key,
     get_jar,
     get_listing_details_output_file_name,
+    parse_ssr_query_data,
 )
 
 
@@ -230,16 +233,74 @@ def parse_item_name_id_from_script(last_script: str) -> int | None:
     return item_nameid
 
 
+def parse_item_type_from_goo_link(goo_link: str) -> int | None:
+    # The link of interest looks like:
+    #   "javascript:GetGooValue( '%contextid%', '%assetid%', 1017900, 3, 1 )"
+    # where the 4th token (index 3) is the item type.
+    tokens = goo_link.split(",")
+
+    try:
+        return int(tokens[3])
+    except (IndexError, ValueError):
+        return None
+
+
+def parse_item_name_id_from_ssr(
+    html_doc: str,
+) -> tuple[int | None, bool | None, int | None]:
+    # Since the 2026 redesign, listing pages embed their data as a dehydrated
+    # react-query cache (window.SSR.renderContext.queryData) instead of calling
+    # Market_LoadOrderSpread / declaring g_rgAssets in a script tag.
+    query_data = parse_ssr_query_data(html_doc)
+
+    if query_data is None:
+        return None, None, None
+
+    item_nameid_raw = find_first_value_for_key(query_data, "item_nameid")
+    try:
+        item_nameid = int(item_nameid_raw) if item_nameid_raw is not None else None
+    except (TypeError, ValueError):
+        item_nameid = None
+
+    marketable_raw = find_first_value_for_key(query_data, "marketable")
+    try:
+        is_marketable = (
+            bool(int(marketable_raw) != 0) if marketable_raw is not None else None
+        )
+    except (TypeError, ValueError):
+        is_marketable = None
+
+    goo_link = find_first_string_containing(query_data, "GetGooValue(")
+    item_type_no = (
+        parse_item_type_from_goo_link(goo_link) if goo_link is not None else None
+    )
+
+    return item_nameid, is_marketable, item_type_no
+
+
 def parse_item_name_id(html_doc: str) -> tuple[int | None, bool | None, int | None]:
     soup = BeautifulSoup(html_doc, "html.parser")
 
-    last_script = str(soup.find_all("script")[-1])
+    scripts = soup.find_all("script")
+    last_script = str(scripts[-1]) if scripts else ""
 
     item_nameid = parse_item_name_id_from_script(last_script)
 
     is_marketable = parse_marketability_from_script(last_script)
 
     item_type_no = parse_item_type_no_from_script(last_script)
+
+    # Prefer values embedded in the SSR query cache, fall back to the legacy script anchors.
+    ssr_item_nameid, ssr_is_marketable, ssr_item_type_no = parse_item_name_id_from_ssr(
+        html_doc,
+    )
+
+    if ssr_item_nameid is not None:
+        item_nameid = ssr_item_nameid
+    if ssr_is_marketable is not None:
+        is_marketable = ssr_is_marketable
+    if ssr_item_type_no is not None:
+        item_type_no = ssr_item_type_no
 
     return item_nameid, is_marketable, item_type_no
 

@@ -34,11 +34,8 @@ def download_sack_of_gems_price(
     )
 
     if status_code == HTTPStatus.OK:
-        item_nameid = listing_details[listing_hash]["item_nameid"]
-
         bid_price, ask_price, bid_volume, ask_volume = download_market_order_data(
             listing_hash,
-            item_nameid,
             verbose=verbose,
         )
         listing_details[listing_hash]["bid"] = bid_price
