@@ -17,7 +17,7 @@ from src.utils import (
     TIMEOUT_IN_SECONDS,
     convert_listing_hash_to_app_id,
     get_bullet_point_for_display,
-    get_goo_details_file_nam_for_for_foil_cards,
+    get_goo_details_file_name_for_foil_cards,
     get_jar,
     get_listing_details_output_file_name_for_foil_cards,
     get_listing_output_file_name_for_foil_cards,
@@ -330,7 +330,7 @@ def load_all_goo_details(
     verbose: bool = True,
 ) -> dict[str, int | None]:
     if goo_details_file_name is None:
-        goo_details_file_name = get_goo_details_file_nam_for_for_foil_cards()
+        goo_details_file_name = get_goo_details_file_name_for_foil_cards()
 
     try:
         all_goo_details = load_json(goo_details_file_name)
@@ -348,7 +348,7 @@ def save_all_goo_details(
     goo_details_file_name: str | None = None,
 ) -> None:
     if goo_details_file_name is None:
-        goo_details_file_name = get_goo_details_file_nam_for_for_foil_cards()
+        goo_details_file_name = get_goo_details_file_name_for_foil_cards()
     save_json(all_goo_details, goo_details_file_name)
 
 
@@ -362,7 +362,7 @@ def filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
 
     if goo_details_file_name_for_for_foil_cards is None:
         goo_details_file_name_for_for_foil_cards = (
-            get_goo_details_file_nam_for_for_foil_cards()
+            get_goo_details_file_name_for_foil_cards()
         )
 
     previously_downloaded_all_goo_details = load_all_goo_details(
@@ -751,7 +751,7 @@ def download_missing_goo_details(
 ) -> dict[str, int | None]:
     if goo_details_file_name_for_for_foil_cards is None:
         goo_details_file_name_for_for_foil_cards = (
-            get_goo_details_file_nam_for_for_foil_cards()
+            get_goo_details_file_name_for_foil_cards()
         )
 
     if enforced_app_ids_to_process is None:

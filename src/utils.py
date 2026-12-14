@@ -105,7 +105,7 @@ def get_listing_details_output_file_name() -> str:
     return get_data_folder() + "listing_details.json"
 
 
-def get_goo_details_file_nam_for_for_foil_cards() -> str:
+def get_goo_details_file_name_for_foil_cards() -> str:
     return get_data_folder() + "goo_details_for_foil_cards.json"
 
 

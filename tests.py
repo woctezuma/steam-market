@@ -142,17 +142,78 @@ class TestMarketListingMethods(unittest.TestCase):
     def test_main() -> None:
         assert market_listing.main() is True
 
+    @staticmethod
+    def test_parse_item_name_id() -> None:
+        item_nameid, is_marketable, item_type_no = market_listing.parse_item_name_id(
+            MOCK_LISTING_HTML,
+        )
+
+        assert item_nameid == 123456789
+        assert is_marketable is True
+        assert item_type_no == 3
+
 
 class TestParsingUtilsMethods(unittest.TestCase):
     @staticmethod
     def test_main() -> None:
         assert parsing_utils.main() is True
 
+    @staticmethod
+    def test_parse_javascript_one_liner() -> None:
+        badges_as_str = '[{"appid":123,"name":"Test Game","series":1,"price":"400"}]'
+
+        badge_creation_details = parsing_utils.parse_javascript_one_liner(badges_as_str)
+
+        assert badge_creation_details == {
+            "123": {"name": "Test Game", "gem_value": 400}
+        }
+
+    @staticmethod
+    def test_parse_javascript_one_liner_with_unavailable_pack() -> None:
+        badges_as_str = '[{"appid":996580,"name":"Spyro","series":1,"price":"400","unavailable":true,"available_at_time":"4 Sep @ 7:06pm"}]'
+
+        badge_creation_details = parsing_utils.parse_javascript_one_liner(badges_as_str)
+
+        assert (
+            badge_creation_details["996580"]["next_creation_time"] == "4 Sep @ 7:06pm"
+        )
+
+    @staticmethod
+    def test_parse_augmented_steam_drop_down_menu() -> None:
+        lines = [
+            '<option value="33680" class="available">Eversion - 1000 Gems</option>'
+        ]
+
+        badge_creation_details = parsing_utils.parse_augmented_steam_drop_down_menu(
+            lines,
+        )
+
+        assert badge_creation_details == {
+            "33680": {"name": "Eversion", "gem_value": 1000}
+        }
+
 
 class TestCreationTimeUtilsMethods(unittest.TestCase):
     @staticmethod
     def test_main() -> None:
         assert creation_time_utils.main() is True
+
+    @staticmethod
+    def test_determine_whether_a_booster_pack_can_be_crafted() -> None:
+        assert (
+            creation_time_utils.determine_whether_a_booster_pack_can_be_crafted(
+                {"next_creation_time": None},
+            )
+            is True
+        )
+
+        two_days_ago = creation_time_utils.get_formatted_current_time(delay_in_days=-2)
+        assert (
+            creation_time_utils.determine_whether_a_booster_pack_can_be_crafted(
+                {"next_creation_time": two_days_ago},
+            )
+            is True
+        )
 
 
 class TestSackOfGemsMethods(unittest.TestCase):
@@ -205,11 +266,46 @@ class TestUtilsMethods(unittest.TestCase):
     def test_main() -> None:
         assert utils.main() is True
 
+    @staticmethod
+    def test_convert_listing_hash() -> None:
+        listing_hash = "290970-1849 Booster Pack"
+
+        assert utils.convert_listing_hash_to_app_id(listing_hash) == "290970"
+        assert utils.convert_listing_hash_to_app_name(listing_hash) == "1849"
+        assert utils.convert_to_listing_hash("290970", "1849") == listing_hash
+
 
 class TestTransactionFeeMethods(unittest.TestCase):
     @staticmethod
     def test_main() -> None:
         assert transaction_fee.main() is True
+
+    @staticmethod
+    def test_compute_sell_price_without_fee_small_prices() -> None:
+        expected = {
+            0.03: 0.01,
+            0.10: 0.08,
+            0.21: 0.19,
+            0.30: 0.27,
+            0.44: 0.39,
+            0.66: 0.59,
+        }
+
+        for price_including_fee, price_without_fee in expected.items():
+            assert (
+                transaction_fee.compute_sell_price_without_fee(price_including_fee)
+                == price_without_fee
+            )
+            assert transaction_fee.compute_sell_price_without_fee(
+                price_including_fee
+            ) == transaction_fee.get_ground_truth_sell_price_without_fee(
+                price_including_fee,
+            )
+
+    @staticmethod
+    def test_compute_sell_price_without_fee_larger_prices() -> None:
+        assert transaction_fee.compute_sell_price_without_fee(1.00) == 0.87
+        assert transaction_fee.compute_sell_price_without_fee(2.50) == 2.16
 
 
 class TestBatchCreatePacksMethods(unittest.TestCase):

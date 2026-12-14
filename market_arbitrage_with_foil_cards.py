@@ -28,7 +28,7 @@ from src.market_foil_utils import (
 from src.market_listing import get_item_nameid_batch, load_all_listing_details
 from src.sack_of_gems import load_sack_of_gems_price
 from src.utils import (
-    get_goo_details_file_nam_for_for_foil_cards,
+    get_goo_details_file_name_for_foil_cards,
     get_listing_details_output_file_name_for_foil_cards,
     get_listing_output_file_name_for_foil_cards,
 )
@@ -48,7 +48,7 @@ def apply_workflow_for_foil_cards(
         get_listing_details_output_file_name_for_foil_cards()
     )
     goo_details_file_name_for_for_foil_cards = (
-        get_goo_details_file_nam_for_for_foil_cards()
+        get_goo_details_file_name_for_foil_cards()
     )
 
     # Fetch all the listings of foil cards
