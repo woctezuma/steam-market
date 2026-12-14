@@ -6,14 +6,8 @@ repos:
     rev: v0.15.21
     hooks:
     - id: ruff-check
-      args: [
-        --fix,
-        --unsafe-fixes,
-        --exit-non-zero-on-fix,
-        --target-version, "py313",
-        --select, "ALL",
-        --ignore, "A004,C901,CPY001,D,DOC,E501,ERA001,INP001,PLR091,PLR2004,RUF001,RUF057,S101,T201"
-      ]
+      # Rule selection lives in pyproject.toml
+      args: [--fix, --unsafe-fixes, --exit-non-zero-on-fix]
     - id: ruff-format
 
 -   repo: https://github.com/pre-commit/mirrors-mypy

@@ -127,6 +127,19 @@ python market_arbitrage.py
 python market_arbitrage_with_foil_cards.py
 ```
 
+### Command-line options
+
+Each script accepts command-line flags; run `<script> --help` for the full list.
+Boolean flags can be negated with a `--no-` prefix. For instance:
+
+```bash
+# Find arbitrages without automatically crafting and selling booster packs:
+python market_arbitrage.py --no-automatically-create-then-sell-booster-packs --profit-threshold 0.05
+
+# Quick check of booster packs with a track record:
+python market_arbitrage.py --quick-check-with-tracked-booster-packs
+```
+
 **Caveat**: make sure to manually check the goo value of cards with a tool such as [this bookmarklet](https://gaming.stackexchange.com/a/351941).
 Indeed, if an arbitrage with foil cards looks too good to be true, it is likely that the goo value was bugged,
 because of a wrong item type.
