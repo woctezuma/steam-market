@@ -1,10 +1,11 @@
 # Objective: retrieve the ask and bid for Booster Packs.
 
+import json
 import time
 from contextlib import suppress
 from datetime import timedelta
 from http import HTTPStatus
-from typing import Final
+from typing import Any, Final
 
 import requests
 from requests.exceptions import ConnectionError, ReadTimeout
@@ -13,7 +14,7 @@ from src.api_utils import INTER_REQUEST_COOLDOWN_FIELD, get_rate_limits
 from src.cookie_utils import force_update_sessionid
 from src.creation_time_utils import get_current_time, to_timestamp
 from src.json_utils import load_json, save_json
-from src.market_listing import get_item_nameid, get_item_nameid_batch
+from src.market_listing import get_item_nameid_batch
 from src.personal_info import (
     get_cookie_dict,
     update_and_save_cookie_to_disk_if_values_changed,
@@ -27,15 +28,19 @@ UPDATE_COOLDOWN_IN_HOURS: Final[int] = 72
 
 
 def get_steam_market_order_url() -> str:
-    return "https://steamcommunity.com/market/itemordershistogram"
+    # Since the 2026 market redesign, /market/itemordershistogram is dead ({"success":104});
+    # the name-based /market/orderbook queryAction route is the replacement.
+    return "https://steamcommunity.com/market/orderbook"
 
 
-def get_market_order_parameters(item_nameid: str) -> dict[str, str]:
+def get_market_order_parameters(listing_hash: str) -> dict[str, str]:
     return {
-        "country": "FR",
-        "language": "english",
+        "q": "Load",
+        # [appid, market_hash_name]: appid 753 is the Community app hosting these items
+        "qp": json.dumps([753, listing_hash]),
+        "cc": "FR",
+        "l": "english",
         "currency": "3",
-        "item_nameid": item_nameid,
         "two_factor": "0",
     }
 
@@ -48,7 +53,8 @@ def get_market_order_headers() -> dict[str, str]:
         "Connection": "keep-alive",
         "Host": "steamcommunity.com",
         "If-Modified-Since": "Tue, 01 Nov 2022 00:00:00 GMT",
-        "Referer": "https://steamcommunity.com/market/listings/753/753-Sack%20of%20Gems",
+        "Referer": "https://steamcommunity.com/market/",
+        "x-valve-request-type": "queryAction",
         "Sec-Fetch-Dest": "empty",
         "Sec-Fetch-Mode": "cors",
         "Sec-Fetch-Site": "same-origin",
@@ -57,53 +63,62 @@ def get_market_order_headers() -> dict[str, str]:
     }
 
 
+def parse_market_order_data(result: dict[str, Any]) -> tuple[float, float, int, int]:
+    # The orderbook route wraps the payload: {"data": {"success": true, "data": {...}}}.
+    # Amounts are integer minor units (cents for currency 3 = EUR).
+    payload = result.get("data", result)
+    if isinstance(payload, dict):
+        payload = payload.get("data", payload)
+    if not isinstance(payload, dict):
+        payload = {}
+
+    buy_order_ladder = payload.get("rgCompactBuyOrders") or []
+    sell_order_ladder = payload.get("rgCompactSellOrders") or []
+
+    bid_in_cents = payload.get("amtMaxBuyOrder")
+    ask_in_cents = payload.get("amtMinSellOrder")
+
+    bid_price = bid_in_cents / 100 if isinstance(bid_in_cents, (int, float)) else -1
+    ask_price = ask_in_cents / 100 if isinstance(ask_in_cents, (int, float)) else -1
+
+    # Compact ladders alternate [price, volume, price, volume, ...]
+    bid_volume = buy_order_ladder[1] if len(buy_order_ladder) > 1 else -1
+    ask_volume = sell_order_ladder[1] if len(sell_order_ladder) > 1 else -1
+
+    return bid_price, ask_price, bid_volume, ask_volume
+
+
 def download_market_order_data(
     listing_hash: str,
-    item_nameid: str | None = None,
     *,
     verbose: bool = False,
-    listing_details_output_file_name: str | None = None,
 ) -> tuple[float, float, int, int]:
     cookie = get_cookie_dict()
     has_secured_cookie = bool(len(cookie) > 0)
 
-    if item_nameid is None:
-        item_nameid = get_item_nameid(
-            listing_hash,
-            listing_details_output_file_name=listing_details_output_file_name,
-        )
+    url = get_steam_market_order_url()
+    req_data = get_market_order_parameters(listing_hash)
 
-    if item_nameid is not None:
-        url = get_steam_market_order_url()
-        req_data = get_market_order_parameters(item_nameid=item_nameid)
-
-        try:
-            if has_secured_cookie:
-                resp_data = requests.get(
-                    url,
-                    params=req_data,
-                    cookies=cookie,
-                    headers=get_market_order_headers(),
-                    timeout=TIMEOUT_IN_SECONDS,
-                )
-            else:
-                resp_data = requests.get(
-                    url,
-                    params=req_data,
-                    headers=get_market_order_headers(),
-                    timeout=TIMEOUT_IN_SECONDS,
-                )
-        except ReadTimeout:
-            print(f"[WARNING] Request timeout for {listing_hash}.")
-            resp_data = None
-        except ConnectionError:
-            resp_data = None
-
-    else:
-        print(
-            f"No query to download market orders for {listing_hash}, because item name ID is unknown.",
-        )
-
+    try:
+        if has_secured_cookie:
+            resp_data = requests.get(
+                url,
+                params=req_data,
+                cookies=cookie,
+                headers=get_market_order_headers(),
+                timeout=TIMEOUT_IN_SECONDS,
+            )
+        else:
+            resp_data = requests.get(
+                url,
+                params=req_data,
+                headers=get_market_order_headers(),
+                timeout=TIMEOUT_IN_SECONDS,
+            )
+    except ReadTimeout:
+        print(f"[WARNING] Request timeout for {listing_hash}.")
+        resp_data = None
+    except ConnectionError:
         resp_data = None
 
     if resp_data and resp_data.ok:
@@ -113,35 +128,7 @@ def download_market_order_data(
             jar = get_jar(resp_data)
             cookie = update_and_save_cookie_to_disk_if_values_changed(cookie, jar)
 
-        try:
-            buy_order_graph = result["buy_order_graph"]
-
-            try:
-                # highest_buy_order
-                bid_info = buy_order_graph[0]
-                bid_price = bid_info[0]
-                bid_volume = bid_info[1]
-            except IndexError:
-                bid_price = -1
-                bid_volume = -1
-        except KeyError:
-            bid_price = -1
-            bid_volume = -1
-
-        try:
-            sell_order_graph = result["sell_order_graph"]
-
-            try:
-                # lowest_sell_order
-                ask_info = sell_order_graph[0]
-                ask_price = ask_info[0]
-                ask_volume = ask_info[1]
-            except IndexError:
-                ask_price = -1
-                ask_volume = -1
-        except KeyError:
-            ask_price = -1
-            ask_volume = -1
+        bid_price, ask_price, bid_volume, ask_volume = parse_market_order_data(result)
 
     else:
         if resp_data is not None:
@@ -162,7 +149,7 @@ def download_market_order_data(
 
     if verbose:
         print(
-            f"Listing: {listing_hash} ; item id: {item_nameid} ; ask: {ask_price:.2f}€ ({ask_volume}) ; bid: {bid_price:.2f}€ ({bid_volume})",
+            f"Listing: {listing_hash} ; ask: {ask_price:.2f}€ ({ask_volume}) ; bid: {bid_price:.2f}€ ({bid_volume})",
         )
 
     return bid_price, ask_price, bid_volume, ask_volume
@@ -257,7 +244,6 @@ def download_market_order_data_batch(
         bid_price, ask_price, bid_volume, ask_volume = download_market_order_data(
             listing_hash,
             verbose=verbose,
-            listing_details_output_file_name=listing_details_output_file_name,
         )
 
         market_order_dict[listing_hash] = {}
@@ -366,7 +352,7 @@ def load_market_order_data_from_disk(
 def main() -> bool:
     listing_hash = "290970-1849 Booster Pack"
 
-    # Download based on a listing hash
+    # Download based on a listing hash (name-based, since the 2026 redesign)
 
     _bid_price, _ask_price, _bid_volume, _ask_volume = download_market_order_data(
         listing_hash,
@@ -386,15 +372,11 @@ def main() -> bool:
         verbose=True,
     )
 
-    # Test listing hashes with special characters
+    # Test listing hashes with special characters (handled by the JSON-encoded qp parameter)
 
     listing_hashes = [
-        # The item name ID will not be retrieved for the following two listhing hashes due to special characters:
         "614910-#monstercakes Booster Pack",
         "505730-Holy Potatoes! We’re in Space?! Booster Pack",
-        # This fixes the aforementioned issue:
-        "614910-%23monstercakes Booster Pack",
-        "505730-Holy Potatoes! We’re in Space%3F! Booster Pack",
     ]
     for listing_hash_to_test in listing_hashes:
         _bid_price, _ask_price, _bid_volume, _ask_volume = download_market_order_data(

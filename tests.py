@@ -35,15 +35,81 @@ Market_LoadOrderSpread( 123456789 );
 </body></html>
 """
 
-MOCK_MARKET_ORDER_DATA = {
-    "success": 1,
-    "sell_order_graph": [[0.25, 10]],
-    "buy_order_graph": [[0.2, 100]],
-    "highest_buy_order": "20",
-    "lowest_sell_order": "25",
+MOCK_ORDERBOOK_DATA = {
+    "data": {
+        "success": True,
+        "data": {
+            "amtMaxBuyOrder": 20,
+            "amtMinSellOrder": 25,
+            "eCurrency": 3,
+            "cBuyOrders": 100,
+            "cSellOrders": 10,
+            "rgCompactBuyOrders": [20, 100],
+            "rgCompactSellOrders": [25, 10],
+        },
+    },
 }
 
-MOCK_SEARCH_RESULTS = {"success": 1, "total_count": 0, "results": []}
+_LISTING_QUERY_DATA = {
+    "queries": [
+        {
+            "queryKey": ["market", "listing", 753, "290970-1849 Booster Pack"],
+            "state": {
+                "data": {
+                    "item_nameid": 999888777,
+                    "marketable": 1,
+                    "assets": {
+                        "753": {
+                            "6": {
+                                "123": {
+                                    "owner_actions": [
+                                        {
+                                            "link": "javascript:GetGooValue( '6', '123', 753, 5, 1 )",
+                                            "name": "Turn into Gems...",
+                                        },
+                                    ],
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    ],
+}
+
+MOCK_LISTING_HTML_SSR = (
+    "<html><body><script>window.SSR.renderContext = "
+    + json.dumps({"queryData": json.dumps(_LISTING_QUERY_DATA)})
+    + ";</script></body></html>"
+)
+
+_SEARCH_QUERY_DATA = {
+    "queries": [
+        {
+            "queryKey": ["market", "search"],
+            "state": {
+                "data": {
+                    "total_count": 1,
+                    "results": [
+                        {
+                            "hash_name": "290970-1849 Booster Pack",
+                            "sell_listings": 1,
+                            "sell_price": 98,
+                            "sell_price_text": "0,98€",
+                        },
+                    ],
+                },
+            },
+        },
+    ],
+}
+
+MOCK_SEARCH_PAGE_HTML = (
+    "<html><body><script>window.SSR.renderContext = "
+    + json.dumps({"queryData": json.dumps(_SEARCH_QUERY_DATA)})
+    + ";</script></body></html>"
+)
 
 DUMMY_COOKIE = {
     "browserid": "dummy_browserid",
@@ -80,15 +146,22 @@ def setUpModule() -> None:
     )
     requests_mock.add(
         responses.GET,
-        "https://steamcommunity.com/market/itemordershistogram",
-        json=MOCK_MARKET_ORDER_DATA,
+        "https://steamcommunity.com/market/orderbook",
+        json=MOCK_ORDERBOOK_DATA,
         status=200,
     )
+    # /market/search/render is dead (404) since the 2026 redesign; the search page is the fallback.
     requests_mock.add(
         responses.GET,
         "https://steamcommunity.com/market/search/render/",
-        json=MOCK_SEARCH_RESULTS,
+        status=404,
+    )
+    requests_mock.add(
+        responses.GET,
+        "https://steamcommunity.com/market/search/",
+        body=MOCK_SEARCH_PAGE_HTML,
         status=200,
+        content_type="text/html",
     )
     requests_mock.add(responses.GET, "https://steamcommunity.com/", status=200)
 
@@ -151,6 +224,17 @@ class TestMarketListingMethods(unittest.TestCase):
         assert item_nameid == 123456789
         assert is_marketable is True
         assert item_type_no == 3
+
+    @staticmethod
+    def test_parse_item_name_id_from_ssr_query_data() -> None:
+        # Redesigned listing pages embed the data in window.SSR.renderContext.queryData.
+        item_nameid, is_marketable, item_type_no = market_listing.parse_item_name_id(
+            MOCK_LISTING_HTML_SSR,
+        )
+
+        assert item_nameid == 999888777
+        assert is_marketable is True
+        assert item_type_no == 5
 
 
 class TestParsingUtilsMethods(unittest.TestCase):
@@ -235,6 +319,14 @@ class TestMarketSearchMethods(unittest.TestCase):
     def test_download_all_listings() -> None:
         assert market_search.download_all_listings() is True
 
+    @staticmethod
+    def test_get_all_listings_via_search_page_fallback() -> None:
+        # /market/search/render answers 404 in the mock, so the SSR search page is used.
+        all_listings = market_search.get_all_listings()
+
+        assert "290970-1849 Booster Pack" in all_listings
+        assert all_listings["290970-1849 Booster Pack"]["sell_price"] == 98
+
 
 class TestMarketUtilsMethods(unittest.TestCase):
     @staticmethod
@@ -259,6 +351,15 @@ class TestMarketOrderMethods(unittest.TestCase):
     @staticmethod
     def test_main() -> None:
         assert market_order.main() is True
+
+    @staticmethod
+    def test_download_market_order_data_via_orderbook() -> None:
+        bid_price, ask_price, bid_volume, ask_volume = (
+            market_order.download_market_order_data("290970-1849 Booster Pack")
+        )
+
+        # Amounts are integer cents in the mock: bid 20 -> 0.20 EUR, ask 25 -> 0.25 EUR
+        assert (bid_price, ask_price, bid_volume, ask_volume) == (0.2, 0.25, 100, 10)
 
 
 class TestUtilsMethods(unittest.TestCase):

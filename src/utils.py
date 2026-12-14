@@ -1,4 +1,8 @@
+import json
+import re
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import requests
 
@@ -11,6 +15,62 @@ LISTING_TIMEOUT_IN_SECONDS = 3 * TIMEOUT_IN_SECONDS
 
 def get_jar(resp_data: requests.Response) -> dict[str, str]:
     return resp_data.cookies.get_dict()
+
+
+def parse_ssr_query_data(html_doc: str) -> Any:
+    # Since the 2026 market redesign, market pages embed a dehydrated react-query cache:
+    #   window.SSR.renderContext = {"queryData": "{\"queries\":[...]}"}
+    # The cache is a JSON-encoded string, so quotes arrive escaped in the raw HTML.
+    for separator in (":", "="):
+        match = re.search(
+            r'"queryData"\s*' + separator + r'\s*"((?:[^"\\]|\\.)*)"',
+            html_doc,
+        )
+        if match is None:
+            continue
+        try:
+            inner_json = json.loads(f'"{match.group(1)}"')
+            return json.loads(inner_json)
+        except (json.JSONDecodeError, TypeError):
+            return None
+
+    return None
+
+
+def iter_json_values(node: Any) -> Iterator[Any]:
+    yield node
+
+    if isinstance(node, dict):
+        for value in node.values():
+            yield from iter_json_values(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from iter_json_values(item)
+
+
+def find_first_value_for_key(node: Any, key: str) -> Any:
+    if isinstance(node, dict):
+        if key in node:
+            return node[key]
+        for value in node.values():
+            found = find_first_value_for_key(value, key)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = find_first_value_for_key(item, key)
+            if found is not None:
+                return found
+
+    return None
+
+
+def find_first_string_containing(node: Any, needle: str) -> str | None:
+    for value in iter_json_values(node):
+        if isinstance(value, str) and needle in value:
+            return value
+
+    return None
 
 
 def get_cushioned_cooldown_in_seconds(num_minutes: int) -> int:

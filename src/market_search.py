@@ -3,6 +3,7 @@
 
 import time
 from pathlib import Path
+from typing import Any
 
 import requests
 from requests.exceptions import ConnectionError
@@ -14,11 +15,51 @@ from src.personal_info import (
     update_and_save_cookie_to_disk_if_values_changed,
 )
 from src.tag_utils import get_tag_drop_rate_str
-from src.utils import SEARCH_TIMEOUT_IN_SECONDS, get_jar, get_listing_output_file_name
+from src.utils import (
+    SEARCH_TIMEOUT_IN_SECONDS,
+    find_first_value_for_key,
+    get_jar,
+    get_listing_output_file_name,
+    iter_json_values,
+    parse_ssr_query_data,
+)
 
 
 def get_steam_market_search_url() -> str:
+    # Legacy JSON route; dead (404) since the 2026 market redesign.
     return "https://steamcommunity.com/market/search/render/"
+
+
+def get_steam_market_search_page_url() -> str:
+    return "https://steamcommunity.com/market/search/"
+
+
+def parse_search_results_from_html(
+    html_doc: str,
+) -> tuple[int | None, list[dict[str, Any]]]:
+    # The redesigned search page embeds its results in the SSR query cache.
+    query_data = parse_ssr_query_data(html_doc)
+
+    if query_data is None:
+        return None, []
+
+    results = [
+        value
+        for value in iter_json_values(query_data)
+        if isinstance(value, dict) and "hash_name" in value
+    ]
+
+    total_count = None
+    for key in ("total_count", "total", "cTotal"):
+        total_raw = find_first_value_for_key(query_data, key)
+        if total_raw is not None:
+            try:
+                total_count = int(total_raw)
+            except (TypeError, ValueError):
+                total_count = None
+            break
+
+    return total_count, results
 
 
 def get_tag_item_class_no_for_trading_cards() -> int:
@@ -152,20 +193,65 @@ def get_all_listings(
         except ConnectionError:
             resp_data = None
 
-        start_index += delta_index
-        query_count += 1
+        result: dict[str, Any] | None = None
 
-        if resp_data and resp_data.ok:
-            result = resp_data.json()
+        if resp_data is not None and resp_data.ok:
+            try:
+                parsed_result = resp_data.json()
+            except ValueError:
+                parsed_result = None
+
+            if isinstance(parsed_result, dict):
+                result = parsed_result
 
             if has_secured_cookie:
                 jar = get_jar(resp_data)
                 cookie = update_and_save_cookie_to_disk_if_values_changed(cookie, jar)
 
-            num_listings_based_on_latest_query = result["total_count"]
+        if result is None:
+            # Since the 2026 market redesign, /market/search/render is dead (404);
+            # fall back to the search page, which embeds results in its SSR query cache.
+            search_page_url = get_steam_market_search_page_url()
+
+            try:
+                if has_secured_cookie:
+                    page_resp = requests.get(
+                        search_page_url,
+                        params=req_data,
+                        cookies=cookie,
+                        timeout=SEARCH_TIMEOUT_IN_SECONDS,
+                    )
+                else:
+                    page_resp = requests.get(
+                        search_page_url,
+                        params=req_data,
+                        timeout=SEARCH_TIMEOUT_IN_SECONDS,
+                    )
+            except ConnectionError:
+                page_resp = None
+
+            if page_resp is not None and page_resp.ok:
+                total_count, results_list = parse_search_results_from_html(
+                    page_resp.text,
+                )
+                result = {"total_count": total_count, "results": results_list}
+
+                if has_secured_cookie:
+                    jar = get_jar(page_resp)
+                    cookie = update_and_save_cookie_to_disk_if_values_changed(
+                        cookie,
+                        jar,
+                    )
+
+        start_index += delta_index
+        query_count += 1
+
+        if result is not None:
+            num_listings_based_on_latest_query = result.get("total_count")
 
             if num_listings_based_on_latest_query is None:
-                num_listings_based_on_latest_query = num_listings
+                # Avoid an infinite loop if the total count cannot be determined.
+                break
 
             if num_listings is not None:
                 num_listings = max(num_listings, num_listings_based_on_latest_query)
@@ -173,7 +259,7 @@ def get_all_listings(
                 num_listings = num_listings_based_on_latest_query
 
             listings: dict[str, dict] = {}
-            for listing in result["results"]:
+            for listing in result.get("results") or []:
                 listing_hash = listing["hash_name"]
                 listings[listing_hash] = {
                     "sell_listings": listing["sell_listings"],
