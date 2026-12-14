@@ -21,7 +21,7 @@ from src.personal_info import (
 )
 from src.utils import TIMEOUT_IN_SECONDS, get_jar, get_market_order_file_name
 
-type MarketOrderData = dict[str, float | int | bool]
+type MarketOrderData = dict[str, Any]
 
 UPDATE_COOLDOWN_FIELD: Final[str] = "update_timestamp"
 UPDATE_COOLDOWN_IN_HOURS: Final[int] = 72
@@ -91,13 +91,22 @@ def parse_market_order_data(result: dict[str, Any]) -> tuple[float, float, int, 
 def download_market_order_data(
     listing_hash: str,
     *,
+    previous_market_order_data: MarketOrderData | None = None,
     verbose: bool = False,
-) -> tuple[float, float, int, int]:
+) -> tuple[float, float, int, int, str | None]:
     cookie = get_cookie_dict()
     has_secured_cookie = bool(len(cookie) > 0)
 
     url = get_steam_market_order_url()
     req_data = get_market_order_parameters(listing_hash)
+
+    headers = get_market_order_headers()
+    previous_etag = None
+    if previous_market_order_data is not None:
+        previous_etag = previous_market_order_data.get("etag")
+        if previous_etag is not None:
+            # Conditional request: Steam answers 304 Not Modified if the book is unchanged.
+            headers["If-None-Match"] = str(previous_etag)
 
     try:
         if has_secured_cookie:
@@ -105,14 +114,14 @@ def download_market_order_data(
                 url,
                 params=req_data,
                 cookies=cookie,
-                headers=get_market_order_headers(),
+                headers=headers,
                 timeout=TIMEOUT_IN_SECONDS,
             )
         else:
             resp_data = requests.get(
                 url,
                 params=req_data,
-                headers=get_market_order_headers(),
+                headers=headers,
                 timeout=TIMEOUT_IN_SECONDS,
             )
     except ReadTimeout:
@@ -121,7 +130,27 @@ def download_market_order_data(
     except ConnectionError:
         resp_data = None
 
-    if resp_data and resp_data.ok:
+    if (
+        resp_data is not None
+        and resp_data.status_code == HTTPStatus.NOT_MODIFIED
+        and previous_market_order_data is not None
+    ):
+        # 304: reuse the cached values instead of downloading the order book again.
+        if verbose:
+            print(f"Order book unchanged (304) for {listing_hash}.")
+        return (
+            float(previous_market_order_data["bid"]),
+            float(previous_market_order_data["ask"]),
+            int(previous_market_order_data["bid_volume"]),
+            int(previous_market_order_data["ask_volume"]),
+            previous_etag,
+        )
+
+    if (
+        resp_data is not None
+        and resp_data.ok
+        and resp_data.status_code != HTTPStatus.NOT_MODIFIED
+    ):
         result = resp_data.json()
 
         if has_secured_cookie:
@@ -129,7 +158,7 @@ def download_market_order_data(
             cookie = update_and_save_cookie_to_disk_if_values_changed(cookie, jar)
 
         bid_price, ask_price, bid_volume, ask_volume = parse_market_order_data(result)
-
+        etag = resp_data.headers.get("ETag")
     else:
         if resp_data is not None:
             status_code = resp_data.status_code
@@ -146,13 +175,15 @@ def download_market_order_data(
         bid_volume = -1
         ask_price = -1
         ask_volume = -1
+        # Keep the previous ETag so that a later retry can still use it.
+        etag = previous_etag
 
     if verbose:
         print(
             f"Listing: {listing_hash} ; ask: {ask_price:.2f}€ ({ask_volume}) ; bid: {bid_price:.2f}€ ({bid_volume})",
         )
 
-    return bid_price, ask_price, bid_volume, ask_volume
+    return bid_price, ask_price, bid_volume, ask_volume, etag
 
 
 def is_dummy_market_order_data(
@@ -241,8 +272,9 @@ def download_market_order_data_batch(
                     )
                 continue
 
-        bid_price, ask_price, bid_volume, ask_volume = download_market_order_data(
+        bid_price, ask_price, bid_volume, ask_volume, etag = download_market_order_data(
             listing_hash,
+            previous_market_order_data=market_order_dict.get(listing_hash),
             verbose=verbose,
         )
 
@@ -251,6 +283,7 @@ def download_market_order_data_batch(
         market_order_dict[listing_hash]["ask"] = ask_price
         market_order_dict[listing_hash]["bid_volume"] = bid_volume
         market_order_dict[listing_hash]["ask_volume"] = ask_volume
+        market_order_dict[listing_hash]["etag"] = etag
         market_order_dict[listing_hash]["is_marketable"] = item_nameids[listing_hash][
             "is_marketable"
         ]
@@ -354,9 +387,11 @@ def main() -> bool:
 
     # Download based on a listing hash (name-based, since the 2026 redesign)
 
-    _bid_price, _ask_price, _bid_volume, _ask_volume = download_market_order_data(
-        listing_hash,
-        verbose=True,
+    _bid_price, _ask_price, _bid_volume, _ask_volume, _etag = (
+        download_market_order_data(
+            listing_hash,
+            verbose=True,
+        )
     )
 
     # Download based on badge data
@@ -379,9 +414,11 @@ def main() -> bool:
         "505730-Holy Potatoes! We’re in Space?! Booster Pack",
     ]
     for listing_hash_to_test in listing_hashes:
-        _bid_price, _ask_price, _bid_volume, _ask_volume = download_market_order_data(
-            listing_hash_to_test,
-            verbose=True,
+        _bid_price, _ask_price, _bid_volume, _ask_volume, _etag = (
+            download_market_order_data(
+                listing_hash_to_test,
+                verbose=True,
+            )
         )
 
     return True

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import requests
 import responses
 
 import market_arbitrage
@@ -49,6 +50,35 @@ MOCK_ORDERBOOK_DATA = {
         },
     },
 }
+
+MOCK_ORDERBOOK_ETAG = '"mock-etag-v1"'
+
+MOCK_ACTIONS_SEARCH_DATA = {
+    "data": {
+        "total_count": 1,
+        "results": [
+            {
+                "asset_description": {"market_hash_name": "290970-1849 Booster Pack"},
+                "cBuyOrders": 100,
+                "cSellOrders": 1,
+                "eCurrency": 3,
+                "strMinSellSubtotal": "0,98€",
+            },
+        ],
+    },
+}
+
+
+def orderbook_callback(request: requests.PreparedRequest) -> tuple[int, dict, str]:
+    # Mimic ETag conditional caching: 304 Not Modified when If-None-Match matches.
+    if request.headers.get("If-None-Match") == MOCK_ORDERBOOK_ETAG:
+        return (304, {"ETag": MOCK_ORDERBOOK_ETAG}, "")
+    return (
+        200,
+        {"ETag": MOCK_ORDERBOOK_ETAG, "Content-Type": "application/json"},
+        json.dumps(MOCK_ORDERBOOK_DATA),
+    )
+
 
 _LISTING_QUERY_DATA = {
     "queries": [
@@ -144,17 +174,22 @@ def setUpModule() -> None:
         status=200,
         content_type="text/html",
     )
-    requests_mock.add(
+    requests_mock.add_callback(
         responses.GET,
         "https://steamcommunity.com/market/orderbook",
-        json=MOCK_ORDERBOOK_DATA,
-        status=200,
+        callback=orderbook_callback,
     )
-    # /market/search/render is dead (404) since the 2026 redesign; the search page is the fallback.
+    # /market/search/render is dead (404) since the 2026 redesign; /market/actions?q=Search is the fallback.
     requests_mock.add(
         responses.GET,
         "https://steamcommunity.com/market/search/render/",
         status=404,
+    )
+    requests_mock.add(
+        responses.GET,
+        "https://steamcommunity.com/market/actions",
+        json=MOCK_ACTIONS_SEARCH_DATA,
+        status=200,
     )
     requests_mock.add(
         responses.GET,
@@ -320,12 +355,42 @@ class TestMarketSearchMethods(unittest.TestCase):
         assert market_search.download_all_listings() is True
 
     @staticmethod
-    def test_get_all_listings_via_search_page_fallback() -> None:
-        # /market/search/render answers 404 in the mock, so the SSR search page is used.
+    def test_get_all_listings_via_market_actions_fallback() -> None:
+        # /market/search/render answers 404 in the mock, so /market/actions?q=Search is used.
         all_listings = market_search.get_all_listings()
 
         assert "290970-1849 Booster Pack" in all_listings
         assert all_listings["290970-1849 Booster Pack"]["sell_price"] == 98
+
+    @staticmethod
+    def test_parse_price_text_to_cents() -> None:
+        assert market_search.parse_price_text_to_cents("0,98€") == 98
+        assert market_search.parse_price_text_to_cents("$2.69") == 269
+        assert market_search.parse_price_text_to_cents("1,000.00€") == 100000
+        assert market_search.parse_price_text_to_cents("5€") == 500
+        assert market_search.parse_price_text_to_cents(None) == -1
+        assert market_search.parse_price_text_to_cents("") == -1
+
+    @staticmethod
+    def test_parse_market_action_search_results() -> None:
+        result = market_search.parse_market_action_search_results(
+            MOCK_ACTIONS_SEARCH_DATA,
+        )
+
+        assert result["total_count"] == 1
+        assert result["results"][0]["hash_name"] == "290970-1849 Booster Pack"
+        assert result["results"][0]["sell_price"] == 98
+        assert result["results"][0]["sell_price_text"] == "0,98€"
+
+    @staticmethod
+    def test_parse_search_results_from_html() -> None:
+        # Last-resort fallback: results embedded in the search page's SSR query cache.
+        total_count, results = market_search.parse_search_results_from_html(
+            MOCK_SEARCH_PAGE_HTML,
+        )
+
+        assert total_count == 1
+        assert results[0]["hash_name"] == "290970-1849 Booster Pack"
 
 
 class TestMarketUtilsMethods(unittest.TestCase):
@@ -354,12 +419,42 @@ class TestMarketOrderMethods(unittest.TestCase):
 
     @staticmethod
     def test_download_market_order_data_via_orderbook() -> None:
-        bid_price, ask_price, bid_volume, ask_volume = (
+        bid_price, ask_price, bid_volume, ask_volume, etag = (
             market_order.download_market_order_data("290970-1849 Booster Pack")
         )
 
         # Amounts are integer cents in the mock: bid 20 -> 0.20 EUR, ask 25 -> 0.25 EUR
         assert (bid_price, ask_price, bid_volume, ask_volume) == (0.2, 0.25, 100, 10)
+        assert etag == MOCK_ORDERBOOK_ETAG
+
+    @staticmethod
+    def test_download_market_order_data_etag_caching() -> None:
+        listing_hash = "290970-1849 Booster Pack"
+
+        bid_price, ask_price, bid_volume, ask_volume, etag = (
+            market_order.download_market_order_data(listing_hash)
+        )
+        assert etag == MOCK_ORDERBOOK_ETAG
+
+        previous_market_order_data = {
+            "bid": bid_price,
+            "ask": ask_price,
+            "bid_volume": bid_volume,
+            "ask_volume": ask_volume,
+            "etag": etag,
+        }
+
+        # Second call sends If-None-Match and gets 304: cached values are returned.
+        result = market_order.download_market_order_data(
+            listing_hash,
+            previous_market_order_data=previous_market_order_data,
+        )
+
+        assert result == (bid_price, ask_price, bid_volume, ask_volume, etag)
+        assert (
+            requests_mock.calls[-1].request.headers["If-None-Match"]
+            == MOCK_ORDERBOOK_ETAG
+        )
 
 
 class TestUtilsMethods(unittest.TestCase):
