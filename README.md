@@ -17,7 +17,7 @@ Arbitrages could consist in:
 
 ## Requirements
 
--   Install the latest version of [Python 3.X](https://www.python.org/downloads/) (at least version 3.12).
+-   Install the latest version of [Python 3.X](https://www.python.org/downloads/) (at least version 3.12; versions 3.12, 3.13 and 3.15 are covered by the CI test matrix).
 -   Install the required packages:
 
 ```bash
