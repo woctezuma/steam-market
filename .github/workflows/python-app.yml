@@ -43,7 +43,7 @@ jobs:
         ruff format --check .
     - name: Test with pytest
       run: |
-        pytest tests.py --cov=./ --cov-report=xml
+        pytest --cov=./ --cov-report=xml
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v5
       with:
