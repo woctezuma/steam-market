@@ -9,7 +9,14 @@ from typing import Any, Final
 
 from requests.exceptions import ConnectionError, ReadTimeout
 
-from src.api_utils import get_rate_limits
+from src.api_utils import (
+    CURRENCY_SYMBOL,
+    STEAM_ACCEPT_LANGUAGE,
+    STEAM_COUNTRY_CODE,
+    STEAM_CURRENCY_CODE,
+    STEAM_LANGUAGE,
+    get_rate_limits,
+)
 from src.cookie_utils import force_update_sessionid
 from src.creation_time_utils import get_current_time, to_timestamp
 from src.exceptions import MissingDataError, RateLimitError
@@ -36,9 +43,9 @@ def get_market_order_parameters(listing_hash: str) -> dict[str, str]:
         "q": "Load",
         # [appid, market_hash_name]: appid 753 is the Community app hosting these items
         "qp": json.dumps([753, listing_hash]),
-        "cc": "FR",
-        "l": "english",
-        "currency": "3",
+        "cc": STEAM_COUNTRY_CODE,
+        "l": STEAM_LANGUAGE,
+        "currency": STEAM_CURRENCY_CODE,
         "two_factor": "0",
     }
 
@@ -47,7 +54,7 @@ def get_market_order_headers() -> dict[str, str]:
     return {
         "Accept": "*/*",
         "Accept-Encoding": "gzip, deflate, br",
-        "Accept-Language": "fr,fr-FR;q=0.8,en-US;q=0.5,en;q=0.3",
+        "Accept-Language": STEAM_ACCEPT_LANGUAGE,
         "Connection": "keep-alive",
         "Referer": "https://steamcommunity.com/market/",
         "x-valve-request-type": "queryAction",
@@ -176,7 +183,7 @@ def download_market_order_data(
 
     if verbose:
         print(
-            f"Listing: {listing_hash} ; ask: {ask_price:.2f}€ ({ask_volume}) ; bid: {bid_price:.2f}€ ({bid_volume})",
+            f"Listing: {listing_hash} ; ask: {ask_price:.2f}{CURRENCY_SYMBOL} ({ask_volume}) ; bid: {bid_price:.2f}{CURRENCY_SYMBOL} ({bid_volume})",
         )
 
     return bid_price, ask_price, bid_volume, ask_volume, etag

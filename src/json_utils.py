@@ -15,7 +15,10 @@ def save_json(
     prettify: bool = True,
     indent: int = 4,
 ) -> None:
-    with Path(fname).open("w", encoding="utf8") as f:
+    path = Path(fname)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    with path.open("w", encoding="utf8") as f:
         if prettify:
             json.dump(data, f, indent=indent)
         else:

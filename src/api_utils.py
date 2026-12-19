@@ -1,4 +1,15 @@
+from typing import Final
+
 from src.utils import get_cushioned_cooldown_in_seconds
+
+# Steam locale and currency configuration.
+# Prices are requested and displayed in EUR; adjust these constants to change locale.
+STEAM_CURRENCY_CODE: Final[str] = "3"  # 3 = EUR
+STEAM_CURRENCY_NUMERIC_CODE: Final[int] = 3
+STEAM_COUNTRY_CODE: Final[str] = "FR"
+STEAM_LANGUAGE: Final[str] = "english"
+STEAM_ACCEPT_LANGUAGE: Final[str] = "fr,fr-FR;q=0.8,en-US;q=0.5,en;q=0.3"
+CURRENCY_SYMBOL: Final[str] = "€"
 
 
 def get_rate_limits(

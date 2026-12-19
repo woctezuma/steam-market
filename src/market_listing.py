@@ -5,7 +5,7 @@ from http import HTTPStatus
 
 from bs4 import BeautifulSoup
 
-from src.api_utils import get_rate_limits
+from src.api_utils import STEAM_CURRENCY_CODE, get_rate_limits
 from src.exceptions import UnexpectedResponseError
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
@@ -59,7 +59,7 @@ def get_steam_market_listing_url(
 
 
 def get_listing_parameters() -> dict[str, str]:
-    return {"currency": "3"}
+    return {"currency": STEAM_CURRENCY_CODE}
 
 
 def figure_out_relevant_id(

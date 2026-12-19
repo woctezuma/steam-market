@@ -11,7 +11,7 @@ from typing import Any, Final
 import requests
 from requests.exceptions import ConnectionError
 
-from src.api_utils import get_rate_limits
+from src.api_utils import STEAM_CURRENCY_NUMERIC_CODE, get_rate_limits
 from src.exceptions import MaxConsecutiveFailuresError
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
@@ -114,7 +114,7 @@ def get_market_action_search_parameters(
         "appid": 753,
         "direction": 1,  # ascending
         "filters": filters,
-        "price": {"eCurrency": 3},
+        "price": {"eCurrency": STEAM_CURRENCY_NUMERIC_CODE},
         "sort": "name",
         "start": start_index,
         "strQuery": "",
