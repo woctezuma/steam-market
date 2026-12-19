@@ -150,7 +150,12 @@ def get_drop_rate_estimates_based_on_item_rarity_pattern(
         num_crafted_items_to_compute_estimates
         != num_crafted_badges_to_compute_estimates * num_items_crafted_per_badge
     ):
-        raise AssertionError
+        error_message = (
+            "Inconsistent drop-rate estimates: "
+            f"{num_crafted_items_to_compute_estimates} crafted items for "
+            f"{num_crafted_badges_to_compute_estimates} crafted badges."
+        )
+        raise ValueError(error_message)
 
     if verbose:
         print(

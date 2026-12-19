@@ -102,7 +102,11 @@ def determine_whether_an_arbitrage_might_exist(
         price_threshold = user_chosen_price_threshold
 
     if price_threshold is None:
-        raise AssertionError
+        error_message = (
+            "No price threshold: 'gem_price' is missing "
+            "and no user-chosen price threshold was provided."
+        )
+        raise ValueError(error_message)
 
     return bool(price_threshold < sell_price_without_fee)
 
@@ -332,7 +336,7 @@ def convert_arbitrages_for_batch_create_then_sell(
         if arbitrage["profit"] < profit_threshold:
             break
 
-        price_in_cents = 100 * arbitrage["bid_without_fee"]
+        price_in_cents = round(100 * arbitrage["bid_without_fee"])
         price_dict_for_listing_hashes[listing_hash] = price_in_cents
 
     if verbose:

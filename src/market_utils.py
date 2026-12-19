@@ -130,8 +130,8 @@ def aggregate_badge_data(
     )
 
     if gem_price <= 0:
-        print(f"[ERROR] The price of a gem is non-positive: {gem_price}€.")
-        raise AssertionError
+        error_message = f"The price of a gem is non-positive: {gem_price}€."
+        raise ValueError(error_message)
 
     badge_app_ids = list(badge_creation_details.keys())
 

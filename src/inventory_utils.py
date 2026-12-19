@@ -8,6 +8,7 @@ from src.creation_time_utils import (
     get_formatted_current_time,
     load_next_creation_time_data,
 )
+from src.exceptions import MissingCookieError
 from src.json_utils import load_json, save_json
 from src.personal_info import (
     get_cookie_dict,
@@ -159,7 +160,8 @@ def create_booster_pack(
     has_secured_cookie = bool(len(cookie) > 0)
 
     if not has_secured_cookie:
-        raise AssertionError
+        error_message = "A secured Steam cookie is required for this operation."
+        raise MissingCookieError(error_message)
 
     session_id = get_session_id(cookie=cookie)
 
@@ -248,7 +250,8 @@ def sell_booster_pack(
     has_secured_cookie = bool(len(cookie) > 0)
 
     if not has_secured_cookie:
-        raise AssertionError
+        error_message = "A secured Steam cookie is required for this operation."
+        raise MissingCookieError(error_message)
 
     session_id = get_session_id(cookie=cookie)
 
