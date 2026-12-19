@@ -1,25 +1,20 @@
 from http import HTTPStatus
 from typing import Any
 
-import requests
-
 from src.creation_time_utils import (
     get_crafting_cooldown_duration_in_days,
     get_formatted_current_time,
     load_next_creation_time_data,
 )
 from src.exceptions import MissingCookieError
+from src.http_utils import http_get, http_post, update_cookie_from_response
 from src.json_utils import load_json, save_json
-from src.personal_info import (
-    get_cookie_dict,
-    update_and_save_cookie_to_disk_if_values_changed,
-)
+from src.personal_info import get_cookie_dict
 from src.utils import (
     TIMEOUT_IN_SECONDS,
     convert_listing_hash_to_app_id,
     convert_listing_hash_to_app_name,
     get_data_folder,
-    get_jar,
     get_next_creation_time_file_name,
 )
 
@@ -89,25 +84,14 @@ def download_steam_inventory(
         profile_id = get_my_steam_profile_id()
 
     cookie = get_cookie_dict()
-    has_secured_cookie = bool(len(cookie) > 0)
 
     url = get_steam_inventory_url(profile_id=profile_id)
 
-    if has_secured_cookie:
-        resp_data = requests.get(
-            url,
-            cookies=cookie,
-            timeout=TIMEOUT_IN_SECONDS,
-        )
-    else:
-        resp_data = requests.get(url, timeout=TIMEOUT_IN_SECONDS)
+    resp_data = http_get(url, cookie=cookie, timeout=TIMEOUT_IN_SECONDS)
+    cookie = update_cookie_from_response(cookie, resp_data)
 
     if resp_data.ok:
         steam_inventory = resp_data.json()
-
-        if has_secured_cookie:
-            jar = get_jar(resp_data)
-            cookie = update_and_save_cookie_to_disk_if_values_changed(cookie, jar)
 
         if save_to_disk:
             save_json(steam_inventory, get_steam_inventory_file_name(profile_id))
@@ -172,12 +156,13 @@ def create_booster_pack(
         is_marketable=is_marketable,
     )
 
-    resp_data = requests.post(
+    resp_data = http_post(
         url,
         data=req_data,
-        cookies=cookie,
+        cookie=cookie,
         timeout=TIMEOUT_IN_SECONDS,
     )
+    cookie = update_cookie_from_response(cookie, resp_data)
 
     if resp_data.ok:
         # Expected result:
@@ -185,9 +170,6 @@ def create_booster_pack(
         # "success":1,"rwgrsn":-2}, "goo_amount":"22793","tradable_goo_amount":"22793","untradable_goo_amount":0}
         print(f"\n[appID = {app_id}] Booster pack successfully created.")
         result = resp_data.json()
-
-        jar = get_jar(resp_data)
-        cookie = update_and_save_cookie_to_disk_if_values_changed(cookie, jar)
     else:
         status_code = resp_data.status_code
         # NB: 401 means "Unauthorized", which must have something to do with wrong/outdated credentials in the cookie.
@@ -266,21 +248,19 @@ def sell_booster_pack(
         session_id=session_id,
     )
 
-    resp_data = requests.post(
+    resp_data = http_post(
         url,
         headers=get_request_headers(),
         data=req_data,
-        cookies=cookie,
+        cookie=cookie,
         timeout=TIMEOUT_IN_SECONDS,
     )
+    cookie = update_cookie_from_response(cookie, resp_data)
 
     if resp_data.ok:
         # Expected result:
         # {"success":true,"requires_confirmation":0}
         result = resp_data.json()
-
-        jar = get_jar(resp_data)
-        cookie = update_and_save_cookie_to_disk_if_values_changed(cookie, jar)
 
         if result["success"]:
             print(

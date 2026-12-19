@@ -1,8 +1,4 @@
-from typing import Final
-
 from src.utils import get_cushioned_cooldown_in_seconds
-
-INTER_REQUEST_COOLDOWN_FIELD: Final[str] = "cooldown_between_each_request"
 
 
 def get_rate_limits(
@@ -28,5 +24,4 @@ def get_rate_limits(
     return {
         "max_num_queries": limits["queries"],
         "cooldown": get_cushioned_cooldown_in_seconds(num_minutes=limits["minutes"]),
-        INTER_REQUEST_COOLDOWN_FIELD: 0,
     }

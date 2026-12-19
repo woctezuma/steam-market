@@ -3,22 +3,18 @@ import ast
 import time
 from http import HTTPStatus
 
-import requests
 from bs4 import BeautifulSoup
 
 from src.api_utils import get_rate_limits
 from src.exceptions import UnexpectedResponseError
+from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_search import load_all_listings
-from src.personal_info import (
-    get_cookie_dict,
-    update_and_save_cookie_to_disk_if_values_changed,
-)
+from src.personal_info import get_cookie_dict
 from src.utils import (
     LISTING_TIMEOUT_IN_SECONDS,
     find_first_string_containing,
     find_first_value_for_key,
-    get_jar,
     get_listing_details_output_file_name,
     parse_ssr_query_data,
 )
@@ -331,28 +327,16 @@ def get_listing_details(
     if cookie is None:
         cookie = get_cookie_dict()
 
-    has_secured_cookie = bool(len(cookie) > 0)
-
-    if has_secured_cookie:
-        resp_data = requests.get(
-            url,
-            params=req_data,
-            cookies=cookie,
-            timeout=LISTING_TIMEOUT_IN_SECONDS,
-        )
-    else:
-        resp_data = requests.get(
-            url,
-            params=req_data,
-            timeout=LISTING_TIMEOUT_IN_SECONDS,
-        )
+    resp_data = http_get(
+        url,
+        params=req_data,
+        cookie=cookie,
+        timeout=LISTING_TIMEOUT_IN_SECONDS,
+    )
+    cookie = update_cookie_from_response(cookie, resp_data)
 
     if resp_data.ok:
         html_doc = resp_data.text
-
-        if has_secured_cookie:
-            jar = get_jar(resp_data)
-            cookie = update_and_save_cookie_to_disk_if_values_changed(cookie, jar)
 
         item_nameid, is_marketable, item_type_no = parse_item_name_id(html_doc)
 

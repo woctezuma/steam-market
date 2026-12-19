@@ -1,5 +1,4 @@
-import requests
-
+from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_gamble_utils import update_all_listings_for_foil_cards
 from src.market_listing import (
@@ -8,17 +7,13 @@ from src.market_listing import (
     update_all_listing_details,
 )
 from src.market_search import load_all_listings
-from src.personal_info import (
-    get_cookie_dict,
-    update_and_save_cookie_to_disk_if_values_changed,
-)
+from src.personal_info import get_cookie_dict
 from src.sack_of_gems import get_num_gems_per_sack_of_gems, load_sack_of_gems_price
 from src.utils import (
     TIMEOUT_IN_SECONDS,
     convert_listing_hash_to_app_id,
     get_bullet_point_for_display,
     get_goo_details_file_name_for_foil_cards,
-    get_jar,
     get_listing_details_output_file_name_for_foil_cards,
     get_listing_output_file_name_for_foil_cards,
 )
@@ -145,7 +140,6 @@ def query_goo_value(
     verbose: bool = True,
 ) -> int | None:
     cookie = get_cookie_dict()
-    has_secured_cookie = bool(len(cookie) > 0)
 
     url = get_steam_goo_value_url()
 
@@ -154,22 +148,16 @@ def query_goo_value(
         item_type=item_type,
     )
 
-    if has_secured_cookie:
-        resp_data = requests.get(
-            url,
-            params=req_data,
-            cookies=cookie,
-            timeout=TIMEOUT_IN_SECONDS,
-        )
-    else:
-        resp_data = requests.get(url, params=req_data, timeout=TIMEOUT_IN_SECONDS)
+    resp_data = http_get(
+        url,
+        params=req_data,
+        cookie=cookie,
+        timeout=TIMEOUT_IN_SECONDS,
+    )
+    cookie = update_cookie_from_response(cookie, resp_data)
 
     if resp_data.ok:
         result = resp_data.json()
-
-        if has_secured_cookie:
-            jar = get_jar(resp_data)
-            cookie = update_and_save_cookie_to_disk_if_values_changed(cookie, jar)
 
         goo_value = int(result["goo_value"])
 
