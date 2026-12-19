@@ -36,12 +36,16 @@ def save_steam_cookie_to_disk(
     return is_cookie_to_be_saved
 
 
+REDACTED_COOKIE_VALUE = "<redacted>"
+
+
 def get_cookie_dict(*, verbose: bool = False) -> dict[str, str]:
     cookie = load_steam_cookie_from_disk()
 
     if verbose:
         for field in cookie:
-            print(f"{field}: {cookie[field]}")
+            # Never print cookie values: they are session credentials.
+            print(f"{field}: {REDACTED_COOKIE_VALUE}")
 
     return cookie
 
@@ -61,14 +65,13 @@ def update_cookie_dict(
             current_value = None
 
         if new_value != current_value:
-            print(
-                f"Updating value for cookie field {field} from {current_value} to {new_value}.",
-            )
+            # Never print cookie values: they are session credentials.
+            print(f"Updating value for cookie field {field}.")
             cookie[field] = new_value
 
     if verbose:
         for field in cookie:
-            print(f"{field}: {cookie[field]}")
+            print(f"{field}: {REDACTED_COOKIE_VALUE}")
 
     return cookie
 
