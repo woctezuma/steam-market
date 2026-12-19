@@ -145,12 +145,13 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--automatically-create-then-sell-booster-packs",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=False,
+        help="opt in to real market transactions (default: dry-run)",
     )
     parser.add_argument(
         "--profit-threshold",
         type=float,
-        default=0.0,
+        default=0.01,
         help="profit in euros",
     )
     parser.add_argument(
@@ -161,18 +162,18 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--enforce-update-of-marketability-status",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=False,
     )
     parser.add_argument(
         "--from-javascript",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=False,
     )
     parser.add_argument("--profile-id", type=str, default=None)
     parser.add_argument(
         "--verbose",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=False,
     )
 
     return parser
