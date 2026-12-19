@@ -1,5 +1,7 @@
 from decimal import ROUND_HALF_EVEN, Decimal
 
+from src.api_utils import CURRENCY_SYMBOL
+
 CENT = Decimal("0.01")
 
 
@@ -100,7 +102,9 @@ def main() -> bool:
         sell_price_without_fee = compute_sell_price_without_fee(
             sell_price_including_fee,
         )
-        print(f"{sell_price_including_fee:.2f}€\t--->\t{sell_price_without_fee:.2f}€")
+        print(
+            f"{sell_price_including_fee:.2f}{CURRENCY_SYMBOL}\t--->\t{sell_price_without_fee:.2f}{CURRENCY_SYMBOL}",
+        )
 
     return True
 

@@ -1,6 +1,8 @@
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any
 
+from src.api_utils import STEAM_ACCEPT_LANGUAGE
 from src.creation_time_utils import (
     get_crafting_cooldown_duration_in_days,
     get_formatted_current_time,
@@ -43,7 +45,7 @@ def get_steam_inventory_url(
 
 
 def get_steam_inventory_file_name(profile_id: str) -> str:
-    return get_data_folder() + f"inventory_{profile_id}.json"
+    return str(Path(get_data_folder()) / f"inventory_{profile_id}.json")
 
 
 def load_steam_inventory_from_disk(
@@ -218,7 +220,7 @@ def get_request_headers() -> dict[str, str]:
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "Referer": "https://steamcommunity.com/my/inventory/",
         "Accept-Encoding": "gzip, deflate, br",
-        "Accept-Language": "fr,fr-FR;q=0.8,en-US;q=0.5,en;q=0.3",
+        "Accept-Language": STEAM_ACCEPT_LANGUAGE,
     }
 
 

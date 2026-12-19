@@ -573,6 +573,21 @@ class TestUtilsMethods(unittest.TestCase):
         assert utils.convert_listing_hash_to_app_name(listing_hash) == "1849"
         assert utils.convert_to_listing_hash("290970", "1849") == listing_hash
 
+    @staticmethod
+    def test_convert_listing_hash_to_app_name_edge_cases() -> None:
+        # Dashes inside the app name are preserved.
+        assert (
+            utils.convert_listing_hash_to_app_name("290970-My-Game Booster Pack")
+            == "My-Game"
+        )
+        # The suffix is only stripped when present (previously 13 chars were
+        # chopped unconditionally).
+        assert utils.convert_listing_hash_to_app_name("290970-1849") == "1849"
+        # A listing hash without any dash is rejected with a clear error
+        # (previously an IndexError).
+        with pytest.raises(ValueError, match="Invalid listing hash"):
+            utils.convert_listing_hash_to_app_name("nodash")
+
 
 class TestTransactionFeeMethods(unittest.TestCase):
     @staticmethod

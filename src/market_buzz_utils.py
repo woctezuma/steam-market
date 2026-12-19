@@ -1,3 +1,4 @@
+from src.api_utils import CURRENCY_SYMBOL
 from src.download_steam_card_exchange import parse_data_from_steam_card_exchange
 from src.market_listing import get_steam_market_listing_url
 from src.market_search import load_all_listings
@@ -153,7 +154,7 @@ def print_packs_with_high_buzz(
             item_rarity_pattern_info = ""
 
         print(
-            f"{i + 1:3}) [[store]({get_steam_store_url(app_id)})][[market]({markdown_compatible_steam_market_url})] [{app_name}]({get_steamcardexchange_url(app_id)}) ; bid: {bid}€ (volume: {bid_volume}){item_rarity_pattern_info}",
+            f"{i + 1:3}) [[store]({get_steam_store_url(app_id)})][[market]({markdown_compatible_steam_market_url})] [{app_name}]({get_steamcardexchange_url(app_id)}) ; bid: {bid}{CURRENCY_SYMBOL} (volume: {bid_volume}){item_rarity_pattern_info}",
         )
 
 
