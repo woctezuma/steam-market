@@ -7,6 +7,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from src.api_utils import get_rate_limits
+from src.exceptions import UnexpectedResponseError
 from src.json_utils import load_json, save_json
 from src.market_search import load_all_listings
 from src.personal_info import (
@@ -81,7 +82,8 @@ def figure_out_relevant_id(
 
     has_different_actions = bool(len(set(actions)) > 1)
     if has_different_actions:
-        raise AssertionError
+        error_message = "Conflicting owner actions for the same asset."
+        raise UnexpectedResponseError(error_message)
 
     return last_relevant_asset_id
 
@@ -131,7 +133,11 @@ def parse_item_type_no_from_script(last_script: str) -> int | None:
 
             # There should only be one appID and one contextID.
             if len(app_ids) > 1 or len(context_ids) > 1:
-                raise AssertionError
+                error_message = (
+                    f"Expected a single appID and contextID, got {len(app_ids)} appIDs "
+                    f"and {len(context_ids)} contextIDs."
+                )
+                raise UnexpectedResponseError(error_message)
 
             # There should only be one assetID. However, we can try to run the rest of the code even if there are several.
             if len(ids) > 1:
@@ -170,7 +176,10 @@ def parse_item_type_no_from_script(last_script: str) -> int | None:
 
             # There should only be one javascript link.
             if len(javascript_links) > 1:
-                raise AssertionError
+                error_message = (
+                    f"Expected a single javascript link, got {len(javascript_links)}."
+                )
+                raise UnexpectedResponseError(error_message)
 
             try:
                 link_of_interest = javascript_links[0]

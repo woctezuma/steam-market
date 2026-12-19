@@ -13,6 +13,7 @@ from requests.exceptions import ConnectionError, ReadTimeout
 from src.api_utils import INTER_REQUEST_COOLDOWN_FIELD, get_rate_limits
 from src.cookie_utils import force_update_sessionid
 from src.creation_time_utils import get_current_time, to_timestamp
+from src.exceptions import MissingDataError, RateLimitError
 from src.json_utils import load_json, save_json
 from src.market_listing import get_item_nameid_batch
 from src.personal_info import (
@@ -166,10 +167,13 @@ def download_market_order_data(
             if verbose:
                 print(f"Wrong status code ({status_code}): {error_reason}.")
             if status_code == HTTPStatus.TOO_MANY_REQUESTS:
-                print(
-                    "You have been rate-limited. Wait for a while and double-check rate-limits before trying again.",
+                error_message = (
+                    f"Rate-limited by Steam (status {status_code}) for {listing_hash}. "
                 )
-                raise AssertionError
+                error_message += (
+                    "Wait for a while and double-check rate-limits before trying again."
+                )
+                raise RateLimitError(error_message)
 
         bid_price = -1
         bid_volume = -1
@@ -333,7 +337,11 @@ def load_market_order_data(
         )
 
         if retrieve_market_orders_online and app_ids_with_missing_data:
-            raise AssertionError
+            error_message = (
+                "Market order data is missing for "
+                f"{len(app_ids_with_missing_data)} appIDs despite online retrieval."
+            )
+            raise MissingDataError(error_message)
 
     else:
         trimmed_market_order_dict = market_order_dict

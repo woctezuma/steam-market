@@ -2,6 +2,7 @@
 
 from http import HTTPStatus
 
+from src.exceptions import UnexpectedResponseError
 from src.json_utils import load_json, save_json
 from src.market_listing import get_listing_details
 from src.market_order import download_market_order_data
@@ -49,7 +50,10 @@ def download_sack_of_gems_price(
 
         save_json(listing_details, sack_of_gems_listing_file_name)
     else:
-        raise AssertionError
+        error_message = (
+            f"Could not download the sack of gems price (status code {status_code})."
+        )
+        raise UnexpectedResponseError(error_message)
 
     return sack_of_gems_price
 
