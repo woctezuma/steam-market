@@ -5,6 +5,7 @@ import re
 import shutil
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -527,7 +528,12 @@ class TestMarketOrderMethods(unittest.TestCase):
         )
 
         # Amounts are integer cents in the mock: bid 20 -> 0.20 EUR, ask 25 -> 0.25 EUR
-        assert (bid_price, ask_price, bid_volume, ask_volume) == (0.2, 0.25, 100, 10)
+        assert (bid_price, ask_price, bid_volume, ask_volume) == (
+            Decimal("0.2"),
+            Decimal("0.25"),
+            100,
+            10,
+        )
         assert etag == MOCK_ORDERBOOK_ETAG
 
     @staticmethod
@@ -597,12 +603,12 @@ class TestTransactionFeeMethods(unittest.TestCase):
     @staticmethod
     def test_compute_sell_price_without_fee_small_prices() -> None:
         expected = {
-            0.03: 0.01,
-            0.10: 0.08,
-            0.21: 0.19,
-            0.30: 0.27,
-            0.44: 0.39,
-            0.66: 0.59,
+            Decimal("0.03"): Decimal("0.01"),
+            Decimal("0.10"): Decimal("0.08"),
+            Decimal("0.21"): Decimal("0.19"),
+            Decimal("0.30"): Decimal("0.27"),
+            Decimal("0.44"): Decimal("0.39"),
+            Decimal("0.66"): Decimal("0.59"),
         }
 
         for price_including_fee, price_without_fee in expected.items():
@@ -618,13 +624,28 @@ class TestTransactionFeeMethods(unittest.TestCase):
 
     @staticmethod
     def test_compute_sell_price_without_fee_larger_prices() -> None:
-        assert transaction_fee.compute_sell_price_without_fee(1.00) == 0.87
-        assert transaction_fee.compute_sell_price_without_fee(2.50) == 2.16
+        assert transaction_fee.compute_sell_price_without_fee(
+            Decimal("1.00")
+        ) == Decimal(
+            "0.87",
+        )
+        assert transaction_fee.compute_sell_price_without_fee(
+            Decimal("2.50")
+        ) == Decimal(
+            "2.16",
+        )
+
+    @staticmethod
+    def test_compute_sell_price_without_fee_accepts_int_and_float() -> None:
+        # JSON sentinels may be ints and API responses floats: both are normalized.
+        assert transaction_fee.compute_sell_price_without_fee(1) == Decimal("0.87")
+        assert transaction_fee.compute_sell_price_without_fee(2.5) == Decimal("2.16")
+        assert transaction_fee.to_cents(-1) == -100
 
     @staticmethod
     def test_ground_truth_fee_rejects_large_prices() -> None:
         with pytest.raises(ValueError, match=re.escape("0.66")):
-            transaction_fee.get_ground_truth_sell_price_without_fee(1.00)
+            transaction_fee.get_ground_truth_sell_price_without_fee(Decimal("1.00"))
 
 
 class TestPersonalInfoMethods(unittest.TestCase):

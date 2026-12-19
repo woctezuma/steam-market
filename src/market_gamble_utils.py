@@ -1,4 +1,5 @@
 import time
+from decimal import Decimal
 
 from src.api_utils import get_rate_limits
 from src.drop_rate_estimates import (
@@ -131,10 +132,10 @@ def get_listings(
 def filter_out_candidates_whose_ask_price_is_below_threshold(
     all_listings: dict[str, dict],
     item_rarity_patterns_per_app_id: dict[str, dict],
-    price_threshold_in_cents: float | None = None,
+    price_threshold_in_cents: Decimal | None = None,
     category_name: str | None = None,
     drop_rate_estimates_for_common_rarity: DropRateEstimates | None = None,
-    gem_price_in_euros: float | None = None,
+    gem_price_in_euros: Decimal | None = None,
     *,
     verbose: bool = True,
 ) -> dict[str, dict]:
@@ -188,12 +189,16 @@ def filter_out_candidates_whose_ask_price_is_below_threshold(
 
         drop_rate_for_common_rarity = clamp_proportion(drop_rate_for_common_rarity)
 
+        # Drop rates are statistical estimates (floats): convert at the boundary
+        # so that monetary computations stay in Decimal.
         item_price_by_crafting_badges = (
-            num_items_of_common_rarity * badge_price / drop_rate_for_common_rarity
+            num_items_of_common_rarity
+            * badge_price
+            / Decimal(str(drop_rate_for_common_rarity))
         )
 
         sell_price_in_cents = all_listings[listing_hash]["sell_price"]
-        sell_price_in_euros = sell_price_in_cents / 100
+        sell_price_in_euros = Decimal(sell_price_in_cents) / 100
 
         # In order to distinguish items linked to the same appID, dummy appIDs are introduced:
         dummy_app_id = listing_hash

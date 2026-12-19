@@ -1,6 +1,7 @@
 # Objective: find market arbitrages, e.g. sell a pack for more (fee excluded) than the cost to craft it (fee included).
 
 import argparse
+from decimal import Decimal
 from typing import Annotated
 
 from src.inventory_utils import create_then_sell_booster_packs_for_batch
@@ -20,10 +21,10 @@ def apply_workflow(
     *,  # enforce keyword arguments
     retrieve_listings_from_scratch: bool = True,
     retrieve_market_orders_online: bool = True,
-    enforced_sack_of_gems_price: float | None = None,
-    minimum_allowed_sack_of_gems_price: float | None = None,
+    enforced_sack_of_gems_price: Decimal | None = None,
+    minimum_allowed_sack_of_gems_price: Decimal | None = None,
     automatically_create_then_sell_booster_packs: bool = False,
-    profit_threshold: Annotated[float, "profit in euros"] = 0.01,
+    profit_threshold: Annotated[Decimal, "profit in euros"] = Decimal("0.01"),
     quick_check_with_tracked_booster_packs: bool = False,
     enforce_update_of_marketability_status: bool = False,
     from_javascript: bool = False,
@@ -136,10 +137,10 @@ def build_argument_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
     )
-    parser.add_argument("--enforced-sack-of-gems-price", type=float, default=None)
+    parser.add_argument("--enforced-sack-of-gems-price", type=Decimal, default=None)
     parser.add_argument(
         "--minimum-allowed-sack-of-gems-price",
-        type=float,
+        type=Decimal,
         default=None,
     )
     parser.add_argument(
@@ -150,8 +151,8 @@ def build_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--profit-threshold",
-        type=float,
-        default=0.01,
+        type=Decimal,
+        default=Decimal("0.01"),
         help="profit in euros",
     )
     parser.add_argument(

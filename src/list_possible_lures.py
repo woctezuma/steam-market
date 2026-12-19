@@ -2,6 +2,8 @@
 # - a booster pack was crafted at least once in the past,
 # - the sell price (without the Steam Market fee) is higher than the cost to craft a Booster Pack.
 
+from decimal import Decimal
+
 from src.creation_time_utils import load_next_creation_time_data
 from src.market_search import load_all_listings
 from src.parsing_utils import parse_badge_creation_details
@@ -20,8 +22,8 @@ def get_app_ids_of_interest() -> list[str]:
 
 def get_sell_prices_without_fee(
     app_ids: list[str],
-    price_offset_in_euros: float = 0.0,
-) -> dict[str, float]:
+    price_offset_in_euros: Decimal = Decimal(0),
+) -> dict[str, Decimal]:
     # Load sell prices (without fee).
     #
     # NB: an arbitrary price offset (greater than or equal to zero) can be input to constrain the problem even more.
@@ -39,7 +41,7 @@ def get_sell_prices_without_fee(
             current_data = data[listing_hash]
 
             sell_price_in_cents = current_data["sell_price"]
-            sell_price_in_euros = int(sell_price_in_cents) / 100
+            sell_price_in_euros = Decimal(int(sell_price_in_cents)) / 100
             sell_price_after_arbitrary_offset = sell_price_in_euros - abs(
                 price_offset_in_euros,
             )
@@ -74,9 +76,9 @@ def get_gem_amount_for_a_booster_pack(app_ids: list[str]) -> dict[str, int]:
 
 def filter_app_ids_with_potential_profit(
     app_ids: list[str],
-    sell_prices_without_fee: dict[str, float],
+    sell_prices_without_fee: dict[str, Decimal],
     gem_amounts_for_a_booster_pack: dict[str, int],
-    gem_sack_price_in_euros: float | None = None,
+    gem_sack_price_in_euros: Decimal | None = None,
     *,
     verbose: bool = True,
 ) -> list[str]:
@@ -138,10 +140,10 @@ def remove_app_ids_previously_processed(
 
 
 def main() -> None:
-    gem_sack_price_in_euros = 0.40
+    gem_sack_price_in_euros = Decimal("0.40")
 
     # Positive value to ensure under-cutting is possible
-    price_offset_in_euros = 0.1
+    price_offset_in_euros = Decimal("0.1")
 
     app_ids_previously_processed = [
         205890,

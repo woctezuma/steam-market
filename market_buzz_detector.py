@@ -1,6 +1,7 @@
 # Objective: detect the buzz, for games which I do not own yet, i.e. find packs which are likely to have high bid orders
 
 import argparse
+from decimal import Decimal
 from typing import Final
 
 from src.market_arbitrage_utils import (
@@ -30,8 +31,8 @@ def apply_workflow(
     retrieve_listings_from_scratch: bool = False,
     retrieve_market_orders_online: bool = False,
     force_update_from_steam_card_exchange: bool = False,
-    enforced_sack_of_gems_price: float | None = None,
-    minimum_allowed_sack_of_gems_price: float | None = None,
+    enforced_sack_of_gems_price: Decimal | None = None,
+    minimum_allowed_sack_of_gems_price: Decimal | None = None,
     use_a_constant_price_threshold: bool = False,
     min_sell_price: int = DEFAULT_MIN_SELL_PRICE,
     min_num_listings: int = DEFAULT_MIN_NUM_LISTINGS,
@@ -155,10 +156,10 @@ def build_argument_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
     )
-    parser.add_argument("--enforced-sack-of-gems-price", type=float, default=None)
+    parser.add_argument("--enforced-sack-of-gems-price", type=Decimal, default=None)
     parser.add_argument(
         "--minimum-allowed-sack-of-gems-price",
-        type=float,
+        type=Decimal,
         default=None,
     )
     parser.add_argument(

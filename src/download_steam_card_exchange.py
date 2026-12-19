@@ -1,6 +1,7 @@
 # Objective: automatically download the number of cards per set from SteamCardExchange.net
 
 import time
+from decimal import Decimal
 from typing import Any
 
 import requests
@@ -93,8 +94,10 @@ def load_data_from_steam_card_exchange(
     return response
 
 
-def compute_gem_amount_required_to_craft_booster_pack(num_cards_per_set: int) -> float:
-    return 6000 / num_cards_per_set
+def compute_gem_amount_required_to_craft_booster_pack(
+    num_cards_per_set: int,
+) -> Decimal:
+    return Decimal(6000) / num_cards_per_set
 
 
 def parse_data_from_steam_card_exchange(
