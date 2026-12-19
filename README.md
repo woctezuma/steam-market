@@ -17,7 +17,7 @@ Arbitrages could consist in:
 
 ## Requirements
 
--   Install the latest version of [Python 3.X](https://www.python.org/downloads/) (at least version 3.12).
+-   Install the latest version of [Python 3.X](https://www.python.org/downloads/) (at least version 3.12; versions 3.12, 3.13 and 3.15 are covered by the CI test matrix).
 -   Install the required packages:
 
 ```bash
@@ -48,6 +48,8 @@ To relax the rate limits enforced by Steam API, fill in your cookie information 
       "steamLoginSecure": "PASTE_YOUR_COOKIE_VALUE_HERE"
     }  
     ```
+
+    This file contains session credentials: it is listed in `.gitignore` and must never be committed.
 
 </p>
 </details>
@@ -133,8 +135,11 @@ Each script accepts command-line flags; run `<script> --help` for the full list.
 Boolean flags can be negated with a `--no-` prefix. For instance:
 
 ```bash
-# Find arbitrages without automatically crafting and selling booster packs:
-python market_arbitrage.py --no-automatically-create-then-sell-booster-packs --profit-threshold 0.05
+# Find arbitrages (dry-run by default: no booster pack is crafted or sold):
+python market_arbitrage.py --profit-threshold 0.05
+
+# Opt in to automatically crafting and selling booster packs (real market transactions):
+python market_arbitrage.py --automatically-create-then-sell-booster-packs
 
 # Quick check of booster packs with a track record:
 python market_arbitrage.py --quick-check-with-tracked-booster-packs

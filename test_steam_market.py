@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import re
 import shutil
@@ -7,8 +9,10 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import pytest
 import requests
 import responses
+from requests.exceptions import ConnectionError
 
 import market_arbitrage
 from src import (
@@ -20,10 +24,12 @@ from src import (
     market_search,
     market_utils,
     parsing_utils,
+    personal_info,
     sack_of_gems,
     transaction_fee,
     utils,
 )
+from src.exceptions import MaxConsecutiveFailuresError
 
 REPO_ROOT = Path(__file__).resolve().parent
 
@@ -372,6 +378,15 @@ class TestMarketSearchMethods(unittest.TestCase):
         assert market_search.parse_price_text_to_cents("") == -1
 
     @staticmethod
+    def test_parse_price_text_to_cents_with_thousands_separators() -> None:
+        # Regression test: thousands-separated prices were underestimated by 100x.
+        assert market_search.parse_price_text_to_cents("1.000,00€") == 100000
+        assert market_search.parse_price_text_to_cents("1,000$") == 100000
+        assert market_search.parse_price_text_to_cents("1.000€") == 100000
+        assert market_search.parse_price_text_to_cents("1 000,00€") == 100000
+        assert market_search.parse_price_text_to_cents("1,000,000.00$") == 100000000
+
+    @staticmethod
     def test_parse_market_action_search_results() -> None:
         result = market_search.parse_market_action_search_results(
             MOCK_ACTIONS_SEARCH_DATA,
@@ -391,6 +406,94 @@ class TestMarketSearchMethods(unittest.TestCase):
 
         assert total_count == 1
         assert results[0]["hash_name"] == "290970-1849 Booster Pack"
+
+    @staticmethod
+    def test_parse_search_results_from_html_normalizes_missing_keys() -> None:
+        # Regression test: raw SSR entries may lack the normalized keys.
+        ssr_data = {
+            "queries": [
+                {
+                    "state": {
+                        "data": {
+                            "total_count": 1,
+                            "results": [{"hash_name": "290970-1849 Booster Pack"}],
+                        },
+                    },
+                },
+            ],
+        }
+        html_doc = (
+            "<html><body><script>window.SSR.renderContext = "
+            + json.dumps({"queryData": json.dumps(ssr_data)})
+            + ";</script></body></html>"
+        )
+
+        total_count, results = market_search.parse_search_results_from_html(html_doc)
+
+        assert total_count == 1
+        assert results[0]["hash_name"] == "290970-1849 Booster Pack"
+        assert results[0]["sell_listings"] is None
+        assert results[0]["sell_price"] == -1
+        assert results[0]["sell_price_text"] is None
+
+    @staticmethod
+    def test_get_all_listings_via_ssr_fallback_with_missing_keys() -> None:
+        # Regression test: the SSR fallback crashed with KeyError on raw entries.
+        ssr_data = {
+            "queries": [
+                {
+                    "state": {
+                        "data": {
+                            "total_count": 1,
+                            "results": [{"hash_name": "290970-1849 Booster Pack"}],
+                        },
+                    },
+                },
+            ],
+        }
+        html_doc = (
+            "<html><body><script>window.SSR.renderContext = "
+            + json.dumps({"queryData": json.dumps(ssr_data)})
+            + ";</script></body></html>"
+        )
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/market/search/render/",
+                status=404,
+            )
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/market/actions",
+                status=404,
+            )
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/market/search/",
+                body=html_doc,
+                status=200,
+                content_type="text/html",
+            )
+
+            all_listings = market_search.get_all_listings()
+
+        assert "290970-1849 Booster Pack" in all_listings
+        assert all_listings["290970-1849 Booster Pack"]["sell_price"] == -1
+
+    @staticmethod
+    def test_get_all_listings_aborts_after_consecutive_failures() -> None:
+        # Regression test: persistent connection errors caused an infinite loop.
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            for url in (
+                "https://steamcommunity.com/market/search/render/",
+                "https://steamcommunity.com/market/actions",
+                "https://steamcommunity.com/market/search/",
+            ):
+                local_mock.add(responses.GET, url, body=ConnectionError())
+
+            with pytest.raises(MaxConsecutiveFailuresError):
+                market_search.get_all_listings()
 
 
 class TestMarketUtilsMethods(unittest.TestCase):
@@ -470,6 +573,21 @@ class TestUtilsMethods(unittest.TestCase):
         assert utils.convert_listing_hash_to_app_name(listing_hash) == "1849"
         assert utils.convert_to_listing_hash("290970", "1849") == listing_hash
 
+    @staticmethod
+    def test_convert_listing_hash_to_app_name_edge_cases() -> None:
+        # Dashes inside the app name are preserved.
+        assert (
+            utils.convert_listing_hash_to_app_name("290970-My-Game Booster Pack")
+            == "My-Game"
+        )
+        # The suffix is only stripped when present (previously 13 chars were
+        # chopped unconditionally).
+        assert utils.convert_listing_hash_to_app_name("290970-1849") == "1849"
+        # A listing hash without any dash is rejected with a clear error
+        # (previously an IndexError).
+        with pytest.raises(ValueError, match="Invalid listing hash"):
+            utils.convert_listing_hash_to_app_name("nodash")
+
 
 class TestTransactionFeeMethods(unittest.TestCase):
     @staticmethod
@@ -502,6 +620,41 @@ class TestTransactionFeeMethods(unittest.TestCase):
     def test_compute_sell_price_without_fee_larger_prices() -> None:
         assert transaction_fee.compute_sell_price_without_fee(1.00) == 0.87
         assert transaction_fee.compute_sell_price_without_fee(2.50) == 2.16
+
+    @staticmethod
+    def test_ground_truth_fee_rejects_large_prices() -> None:
+        with pytest.raises(ValueError, match=re.escape("0.66")):
+            transaction_fee.get_ground_truth_sell_price_without_fee(1.00)
+
+
+class TestPersonalInfoMethods(unittest.TestCase):
+    @staticmethod
+    def test_cookie_values_are_never_printed() -> None:
+        # Regression test: cookie values are session credentials and must stay secret.
+        secret_cookie = {
+            "steamLoginSecure": "secret-session-value",
+            "sessionid": "secret-session-id",
+        }
+
+        buffer = io.StringIO()
+        with (
+            mock.patch(
+                "src.personal_info.load_steam_cookie_from_disk",
+                return_value=secret_cookie,
+            ),
+            contextlib.redirect_stdout(buffer),
+        ):
+            personal_info.get_cookie_dict(verbose=True)
+            personal_info.update_cookie_dict(
+                dict(secret_cookie),
+                {"sessionid": "new-secret-value"},
+                verbose=True,
+            )
+
+        output = buffer.getvalue()
+        assert "secret-session-value" not in output
+        assert "secret-session-id" not in output
+        assert "new-secret-value" not in output
 
 
 class TestBatchCreatePacksMethods(unittest.TestCase):

@@ -7,19 +7,24 @@ from datetime import timedelta
 from http import HTTPStatus
 from typing import Any, Final
 
-import requests
 from requests.exceptions import ConnectionError, ReadTimeout
 
-from src.api_utils import INTER_REQUEST_COOLDOWN_FIELD, get_rate_limits
+from src.api_utils import (
+    CURRENCY_SYMBOL,
+    STEAM_ACCEPT_LANGUAGE,
+    STEAM_COUNTRY_CODE,
+    STEAM_CURRENCY_CODE,
+    STEAM_LANGUAGE,
+    get_rate_limits,
+)
 from src.cookie_utils import force_update_sessionid
 from src.creation_time_utils import get_current_time, to_timestamp
+from src.exceptions import MissingDataError, RateLimitError
+from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_listing import get_item_nameid_batch
-from src.personal_info import (
-    get_cookie_dict,
-    update_and_save_cookie_to_disk_if_values_changed,
-)
-from src.utils import TIMEOUT_IN_SECONDS, get_jar, get_market_order_file_name
+from src.personal_info import get_cookie_dict
+from src.utils import TIMEOUT_IN_SECONDS, get_market_order_file_name
 
 type MarketOrderData = dict[str, Any]
 
@@ -38,9 +43,9 @@ def get_market_order_parameters(listing_hash: str) -> dict[str, str]:
         "q": "Load",
         # [appid, market_hash_name]: appid 753 is the Community app hosting these items
         "qp": json.dumps([753, listing_hash]),
-        "cc": "FR",
-        "l": "english",
-        "currency": "3",
+        "cc": STEAM_COUNTRY_CODE,
+        "l": STEAM_LANGUAGE,
+        "currency": STEAM_CURRENCY_CODE,
         "two_factor": "0",
     }
 
@@ -49,10 +54,8 @@ def get_market_order_headers() -> dict[str, str]:
     return {
         "Accept": "*/*",
         "Accept-Encoding": "gzip, deflate, br",
-        "Accept-Language": "fr,fr-FR;q=0.8,en-US;q=0.5,en;q=0.3",
+        "Accept-Language": STEAM_ACCEPT_LANGUAGE,
         "Connection": "keep-alive",
-        "Host": "steamcommunity.com",
-        "If-Modified-Since": "Tue, 01 Nov 2022 00:00:00 GMT",
         "Referer": "https://steamcommunity.com/market/",
         "x-valve-request-type": "queryAction",
         "Sec-Fetch-Dest": "empty",
@@ -95,7 +98,6 @@ def download_market_order_data(
     verbose: bool = False,
 ) -> tuple[float, float, int, int, str | None]:
     cookie = get_cookie_dict()
-    has_secured_cookie = bool(len(cookie) > 0)
 
     url = get_steam_market_order_url()
     req_data = get_market_order_parameters(listing_hash)
@@ -109,26 +111,20 @@ def download_market_order_data(
             headers["If-None-Match"] = str(previous_etag)
 
     try:
-        if has_secured_cookie:
-            resp_data = requests.get(
-                url,
-                params=req_data,
-                cookies=cookie,
-                headers=headers,
-                timeout=TIMEOUT_IN_SECONDS,
-            )
-        else:
-            resp_data = requests.get(
-                url,
-                params=req_data,
-                headers=headers,
-                timeout=TIMEOUT_IN_SECONDS,
-            )
+        resp_data = http_get(
+            url,
+            params=req_data,
+            cookie=cookie,
+            headers=headers,
+            timeout=TIMEOUT_IN_SECONDS,
+        )
     except ReadTimeout:
         print(f"[WARNING] Request timeout for {listing_hash}.")
         resp_data = None
     except ConnectionError:
         resp_data = None
+
+    cookie = update_cookie_from_response(cookie, resp_data)
 
     if (
         resp_data is not None
@@ -146,19 +142,23 @@ def download_market_order_data(
             previous_etag,
         )
 
+    result: dict[str, Any] | None = None
     if (
         resp_data is not None
         and resp_data.ok
         and resp_data.status_code != HTTPStatus.NOT_MODIFIED
     ):
-        result = resp_data.json()
+        try:
+            parsed_result = resp_data.json()
+        except ValueError:
+            parsed_result = None
 
-        if has_secured_cookie:
-            jar = get_jar(resp_data)
-            cookie = update_and_save_cookie_to_disk_if_values_changed(cookie, jar)
+        if isinstance(parsed_result, dict):
+            result = parsed_result
 
+    if result is not None:
         bid_price, ask_price, bid_volume, ask_volume = parse_market_order_data(result)
-        etag = resp_data.headers.get("ETag")
+        etag = resp_data.headers.get("ETag") if resp_data is not None else None
     else:
         if resp_data is not None:
             status_code = resp_data.status_code
@@ -166,10 +166,13 @@ def download_market_order_data(
             if verbose:
                 print(f"Wrong status code ({status_code}): {error_reason}.")
             if status_code == HTTPStatus.TOO_MANY_REQUESTS:
-                print(
-                    "You have been rate-limited. Wait for a while and double-check rate-limits before trying again.",
+                error_message = (
+                    f"Rate-limited by Steam (status {status_code}) for {listing_hash}. "
                 )
-                raise AssertionError
+                error_message += (
+                    "Wait for a while and double-check rate-limits before trying again."
+                )
+                raise RateLimitError(error_message)
 
         bid_price = -1
         bid_volume = -1
@@ -180,7 +183,7 @@ def download_market_order_data(
 
     if verbose:
         print(
-            f"Listing: {listing_hash} ; ask: {ask_price:.2f}€ ({ask_volume}) ; bid: {bid_price:.2f}€ ({bid_volume})",
+            f"Listing: {listing_hash} ; ask: {ask_price:.2f}{CURRENCY_SYMBOL} ({ask_volume}) ; bid: {bid_price:.2f}{CURRENCY_SYMBOL} ({bid_volume})",
         )
 
     return bid_price, ask_price, bid_volume, ask_volume, etag
@@ -300,7 +303,6 @@ def download_market_order_data_batch(
             time.sleep(cooldown_duration)
             query_count = 0
 
-        time.sleep(rate_limits[INTER_REQUEST_COOLDOWN_FIELD])
         query_count += 1
 
     if save_to_disk:
@@ -333,7 +335,11 @@ def load_market_order_data(
         )
 
         if retrieve_market_orders_online and app_ids_with_missing_data:
-            raise AssertionError
+            error_message = (
+                "Market order data is missing for "
+                f"{len(app_ids_with_missing_data)} appIDs despite online retrieval."
+            )
+            raise MissingDataError(error_message)
 
     else:
         trimmed_market_order_dict = market_order_dict
@@ -360,7 +366,6 @@ def trim_market_order_data(
             app_ids_with_missing_data.append(app_id)
             continue
 
-        trimmed_market_order_dict[listing_hash] = {}
         trimmed_market_order_dict[listing_hash] = market_data
 
     print()

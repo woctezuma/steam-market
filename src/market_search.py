@@ -4,27 +4,28 @@
 import json
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
 import requests
 from requests.exceptions import ConnectionError
 
-from src.api_utils import get_rate_limits
+from src.api_utils import STEAM_CURRENCY_NUMERIC_CODE, get_rate_limits
+from src.exceptions import MaxConsecutiveFailuresError
+from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
-from src.personal_info import (
-    get_cookie_dict,
-    update_and_save_cookie_to_disk_if_values_changed,
-)
+from src.personal_info import get_cookie_dict
 from src.tag_utils import get_tag_drop_rate_str
 from src.utils import (
     SEARCH_TIMEOUT_IN_SECONDS,
     find_first_value_for_key,
-    get_jar,
     get_listing_output_file_name,
     iter_json_values,
     parse_ssr_query_data,
 )
+
+MAX_CONSECUTIVE_FAILURES: Final[int] = 5
 
 
 def get_steam_market_search_url() -> str:
@@ -45,8 +46,15 @@ def parse_search_results_from_html(
     if query_data is None:
         return None, []
 
+    # Normalize raw entries to the legacy search/render shape, with defaults for
+    # missing keys, so that downstream consumers can rely on these fields.
     results = [
-        value
+        {
+            "hash_name": value["hash_name"],
+            "sell_listings": value.get("sell_listings"),
+            "sell_price": value.get("sell_price", -1),
+            "sell_price_text": value.get("sell_price_text"),
+        }
         for value in iter_json_values(query_data)
         if isinstance(value, dict) and "hash_name" in value
     ]
@@ -106,7 +114,7 @@ def get_market_action_search_parameters(
         "appid": 753,
         "direction": 1,  # ascending
         "filters": filters,
-        "price": {"eCurrency": 3},
+        "price": {"eCurrency": STEAM_CURRENCY_NUMERIC_CODE},
         "sort": "name",
         "start": start_index,
         "strQuery": "",
@@ -119,17 +127,41 @@ def parse_price_text_to_cents(price_text: str | None) -> int:
     if not price_text:
         return -1
 
-    match = re.search(r"([\d,]+(?:\.\d+)?)", price_text.replace(" ", ""))
+    # Remove spaces (including non-breaking ones) used as thousands separators.
+    cleaned_text = price_text.replace(" ", "").replace("\xa0", "").replace("\u202f", "")
+
+    match = re.search(r"\d[\d.,]*", cleaned_text)
     if match is None:
         return -1
 
-    raw_price = match.group(1)
-    if "." not in raw_price and "," not in raw_price:
-        # Whole units, e.g. "5€" -> 500 cents
-        return int(raw_price) * 100
+    raw_price = match.group(0)
 
-    # Separators are stripped, e.g. "0,98€" -> 98, "1,000.00$" -> 100000
-    return int(raw_price.replace(",", "").replace(".", ""))
+    if "," in raw_price and "." in raw_price:
+        # Both separators are present: the rightmost one is the decimal separator.
+        if raw_price.rfind(",") > raw_price.rfind("."):
+            # European format, e.g. "1.000,00" -> "1000.00"
+            raw_price = raw_price.replace(".", "").replace(",", ".")
+        else:
+            # US format, e.g. "1,000.00" -> "1000.00"
+            raw_price = raw_price.replace(",", "")
+    elif "," in raw_price or "." in raw_price:
+        separator = "," if "," in raw_price else "."
+        parts = raw_price.split(separator)
+        if all(len(part) == 3 for part in parts[1:]):
+            # Steam prices have at most 2 decimal digits: groups of 3 digits
+            # after a separator are thousands separators, e.g. "1,000" or "1.000".
+            raw_price = "".join(parts)
+        else:
+            # Decimal separator, e.g. "0,98" -> "0.98"
+            raw_price = parts[0] + "." + ".".join(parts[1:])
+
+    if "." in raw_price:
+        integer_part, _, fractional_part = raw_price.partition(".")
+        fractional_part = (fractional_part + "00")[:2]
+        return int(integer_part) * 100 + int(fractional_part)
+
+    # Whole units, e.g. "5€" -> 500 cents
+    return int(raw_price) * 100
 
 
 def parse_market_action_search_results(result: dict[str, Any]) -> dict[str, Any]:
@@ -221,6 +253,65 @@ def get_search_parameters(
     return params
 
 
+def parse_json_response(
+    resp_data: requests.Response,
+) -> dict[str, Any] | None:
+    try:
+        parsed_result = resp_data.json()
+    except ValueError:
+        return None
+
+    return parsed_result if isinstance(parsed_result, dict) else None
+
+
+def parse_actions_response(
+    resp_data: requests.Response,
+) -> dict[str, Any] | None:
+    parsed_result = parse_json_response(resp_data)
+
+    if parsed_result is None:
+        return None
+
+    return parse_market_action_search_results(parsed_result)
+
+
+def parse_ssr_response(
+    resp_data: requests.Response,
+) -> dict[str, Any] | None:
+    total_count, results_list = parse_search_results_from_html(resp_data.text)
+
+    return {"total_count": total_count, "results": results_list}
+
+
+def fetch_search_route(
+    url: str,
+    req_data: dict[str, str],
+    *,
+    cookie: dict[str, str],
+    headers: dict[str, str] | None = None,
+    parse_response: Callable[[requests.Response], dict[str, Any] | None],
+) -> tuple[dict[str, Any] | None, dict[str, str], int | None]:
+    # Fetch one search route. Returns (result, updated_cookie, status_code),
+    # where result is None if the route failed for this page.
+    try:
+        resp_data = http_get(
+            url,
+            params=req_data,
+            cookie=cookie,
+            headers=headers,
+            timeout=SEARCH_TIMEOUT_IN_SECONDS,
+        )
+    except ConnectionError:
+        return None, cookie, None
+
+    cookie = update_cookie_from_response(cookie, resp_data)
+
+    if not resp_data.ok:
+        return None, cookie, resp_data.status_code
+
+    return parse_response(resp_data), cookie, resp_data.status_code
+
+
 def get_all_listings(
     all_listings: dict[str, dict] | None = None,
     url: str | None = None,
@@ -247,6 +338,7 @@ def get_all_listings(
     num_listings = None
 
     query_count = 0
+    consecutive_failures = 0
     delta_index = 100
 
     # /market/search/render is dead (404) since the 2026 market redesign:
@@ -270,7 +362,7 @@ def get_all_listings(
             query_count = 0
 
         result: dict[str, Any] | None = None
-        resp_data = None
+        status_code: int | None = None
         page_delta = delta_index
 
         if not use_market_actions:
@@ -282,44 +374,18 @@ def get_all_listings(
                 rarity=rarity,
             )
 
-            try:
-                if has_secured_cookie:
-                    resp_data = requests.get(
-                        url,
-                        params=req_data,
-                        cookies=cookie,
-                        timeout=SEARCH_TIMEOUT_IN_SECONDS,
-                    )
-                else:
-                    resp_data = requests.get(
-                        url,
-                        params=req_data,
-                        timeout=SEARCH_TIMEOUT_IN_SECONDS,
-                    )
-            except ConnectionError:
-                resp_data = None
-
-            if resp_data is not None and resp_data.ok:
-                try:
-                    parsed_result = resp_data.json()
-                except ValueError:
-                    parsed_result = None
-
-                if isinstance(parsed_result, dict):
-                    result = parsed_result
-
-                if has_secured_cookie:
-                    jar = get_jar(resp_data)
-                    cookie = update_and_save_cookie_to_disk_if_values_changed(
-                        cookie,
-                        jar,
-                    )
+            result, cookie, status_code = fetch_search_route(
+                url,
+                req_data,
+                cookie=cookie,
+                parse_response=parse_json_response,
+            )
 
             if result is None:
                 # Legacy render route is dead: switch to the queryAction route.
                 use_market_actions = True
 
-        if use_market_actions:
+        if use_market_actions and result is None:
             page_delta = MARKET_ACTIONS_SEARCH_PAGE_SIZE
 
             action_req_data = get_market_action_search_parameters(
@@ -328,118 +394,76 @@ def get_all_listings(
                 tag_drop_rate_str=tag_drop_rate_str,
                 rarity=rarity,
             )
-            actions_url = get_steam_market_actions_url()
 
-            try:
-                if has_secured_cookie:
-                    resp_data = requests.get(
-                        actions_url,
-                        params=action_req_data,
-                        cookies=cookie,
-                        headers=get_market_action_headers(),
-                        timeout=SEARCH_TIMEOUT_IN_SECONDS,
-                    )
-                else:
-                    resp_data = requests.get(
-                        actions_url,
-                        params=action_req_data,
-                        headers=get_market_action_headers(),
-                        timeout=SEARCH_TIMEOUT_IN_SECONDS,
-                    )
-            except ConnectionError:
-                resp_data = None
+            result, cookie, status_code = fetch_search_route(
+                get_steam_market_actions_url(),
+                action_req_data,
+                cookie=cookie,
+                headers=get_market_action_headers(),
+                parse_response=parse_actions_response,
+            )
 
-            if resp_data is not None and resp_data.ok:
-                try:
-                    parsed_result = resp_data.json()
-                except ValueError:
-                    parsed_result = None
+        if use_market_actions and result is None:
+            # Last resort: the search page embeds results in its SSR query cache.
+            req_data = get_search_parameters(
+                start_index=start_index,
+                delta_index=page_delta,
+                tag_item_class_no=tag_item_class_no,
+                tag_drop_rate_str=tag_drop_rate_str,
+                rarity=rarity,
+            )
 
-                if isinstance(parsed_result, dict):
-                    result = parse_market_action_search_results(parsed_result)
+            result, cookie, status_code = fetch_search_route(
+                get_steam_market_search_page_url(),
+                req_data,
+                cookie=cookie,
+                parse_response=parse_ssr_response,
+            )
 
-                if has_secured_cookie:
-                    jar = get_jar(resp_data)
-                    cookie = update_and_save_cookie_to_disk_if_values_changed(
-                        cookie,
-                        jar,
-                    )
-
-            if result is None:
-                # Last resort: the search page embeds results in its SSR query cache.
-                req_data = get_search_parameters(
-                    start_index=start_index,
-                    delta_index=page_delta,
-                    tag_item_class_no=tag_item_class_no,
-                    tag_drop_rate_str=tag_drop_rate_str,
-                    rarity=rarity,
-                )
-
-                try:
-                    if has_secured_cookie:
-                        resp_data = requests.get(
-                            get_steam_market_search_page_url(),
-                            params=req_data,
-                            cookies=cookie,
-                            timeout=SEARCH_TIMEOUT_IN_SECONDS,
-                        )
-                    else:
-                        resp_data = requests.get(
-                            get_steam_market_search_page_url(),
-                            params=req_data,
-                            timeout=SEARCH_TIMEOUT_IN_SECONDS,
-                        )
-                except ConnectionError:
-                    resp_data = None
-
-                if resp_data is not None and resp_data.ok:
-                    total_count, results_list = parse_search_results_from_html(
-                        resp_data.text,
-                    )
-                    result = {"total_count": total_count, "results": results_list}
-
-                    if has_secured_cookie:
-                        jar = get_jar(resp_data)
-                        cookie = update_and_save_cookie_to_disk_if_values_changed(
-                            cookie,
-                            jar,
-                        )
-
-        start_index += page_delta
         query_count += 1
 
-        if result is not None:
-            num_listings_based_on_latest_query = result.get("total_count")
-
-            if num_listings_based_on_latest_query is None:
-                # Avoid an infinite loop if the total count cannot be determined.
-                break
-
-            if num_listings is not None:
-                num_listings = max(num_listings, num_listings_based_on_latest_query)
-            else:
-                num_listings = num_listings_based_on_latest_query
-
-            listings: dict[str, dict] = {}
-            for listing in result.get("results") or []:
-                listing_hash = listing["hash_name"]
-                listings[listing_hash] = {
-                    "sell_listings": listing["sell_listings"],
-                    "sell_price": listing["sell_price"],
-                    "sell_price_text": listing["sell_price_text"],
-                }
-
-        else:
-            status_code = resp_data.status_code if resp_data else None
+        if result is None:
+            # Retry the same page: advancing start_index here would skip listings.
+            consecutive_failures += 1
             print(
-                f"Wrong status code ({status_code}) for start_index = {start_index} after {query_count} queries.",
+                f"Request failed (status code {status_code}) for start_index = {start_index} "
+                f"after {query_count} queries (consecutive failures: {consecutive_failures}).",
             )
-            if status_code is None:
-                continue
 
+            if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                error_message = (
+                    f"Aborting after {consecutive_failures} consecutive failures "
+                    f"(last status code: {status_code})."
+                )
+                raise MaxConsecutiveFailuresError(error_message)
+
+            continue
+
+        consecutive_failures = 0
+
+        num_listings_based_on_latest_query = result.get("total_count")
+
+        if num_listings_based_on_latest_query is None:
+            # Avoid an infinite loop if the total count cannot be determined.
             break
 
+        if num_listings is not None:
+            num_listings = max(num_listings, num_listings_based_on_latest_query)
+        else:
+            num_listings = num_listings_based_on_latest_query
+
+        listings: dict[str, dict] = {}
+        for listing in result.get("results") or []:
+            listing_hash = listing["hash_name"]
+            listings[listing_hash] = {
+                "sell_listings": listing["sell_listings"],
+                "sell_price": listing["sell_price"],
+                "sell_price_text": listing["sell_price_text"],
+            }
+
         all_listings.update(listings)
+
+        start_index += page_delta
 
     return all_listings
 

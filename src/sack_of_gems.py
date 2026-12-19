@@ -2,6 +2,8 @@
 
 from http import HTTPStatus
 
+from src.api_utils import CURRENCY_SYMBOL
+from src.exceptions import UnexpectedResponseError
 from src.json_utils import load_json, save_json
 from src.market_listing import get_listing_details
 from src.market_order import download_market_order_data
@@ -49,7 +51,10 @@ def download_sack_of_gems_price(
 
         save_json(listing_details, sack_of_gems_listing_file_name)
     else:
-        raise AssertionError
+        error_message = (
+            f"Could not download the sack of gems price (status code {status_code})."
+        )
+        raise UnexpectedResponseError(error_message)
 
     return sack_of_gems_price
 
@@ -79,7 +84,7 @@ def load_sack_of_gems_price(
 
     if verbose:
         print(
-            f"A sack of {get_num_gems_per_sack_of_gems()} gems can be bought for {sack_of_gems_price:.2f} €.",
+            f"A sack of {get_num_gems_per_sack_of_gems()} gems can be bought for {sack_of_gems_price:.2f} {CURRENCY_SYMBOL}.",
         )
 
     return sack_of_gems_price
@@ -100,13 +105,13 @@ def get_gem_price(
     else:
         sack_of_gems_price = enforced_sack_of_gems_price
         print(
-            f"[manual input] A sack of {get_num_gems_per_sack_of_gems()} gems can allegedly be bought for {sack_of_gems_price:.2f} €.",
+            f"[manual input] A sack of {get_num_gems_per_sack_of_gems()} gems can allegedly be bought for {sack_of_gems_price:.2f} {CURRENCY_SYMBOL}.",
         )
 
     if minimum_allowed_sack_of_gems_price is not None:
         sack_of_gems_price = max(minimum_allowed_sack_of_gems_price, sack_of_gems_price)
         print(
-            f"[manual adjustment] The price of a sack of gems is set to {sack_of_gems_price:.2f} € (minimum allowed: {minimum_allowed_sack_of_gems_price:.2f} €).",
+            f"[manual adjustment] The price of a sack of gems is set to {sack_of_gems_price:.2f} {CURRENCY_SYMBOL} (minimum allowed: {minimum_allowed_sack_of_gems_price:.2f} {CURRENCY_SYMBOL}).",
         )
 
     num_gems_per_sack_of_gems = get_num_gems_per_sack_of_gems()

@@ -2,6 +2,7 @@
 
 import random
 
+from src.api_utils import CURRENCY_SYMBOL
 from src.market_listing import get_item_nameid_batch
 from src.market_search import load_all_listings, update_all_listings
 from src.parsing_utils import parse_badge_creation_details
@@ -130,8 +131,10 @@ def aggregate_badge_data(
     )
 
     if gem_price <= 0:
-        print(f"[ERROR] The price of a gem is non-positive: {gem_price}€.")
-        raise AssertionError
+        error_message = (
+            f"The price of a gem is non-positive: {gem_price}{CURRENCY_SYMBOL}."
+        )
+        raise ValueError(error_message)
 
     badge_app_ids = list(badge_creation_details.keys())
 

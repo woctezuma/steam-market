@@ -1,5 +1,6 @@
 from typing import Any
 
+from src.api_utils import CURRENCY_SYMBOL
 from src.creation_time_utils import (
     determine_whether_a_booster_pack_can_be_crafted,
     fill_in_badges_with_next_creation_times_loaded_from_disk,
@@ -102,7 +103,11 @@ def determine_whether_an_arbitrage_might_exist(
         price_threshold = user_chosen_price_threshold
 
     if price_threshold is None:
-        raise AssertionError
+        error_message = (
+            "No price threshold: 'gem_price' is missing "
+            "and no user-chosen price threshold was provided."
+        )
+        raise ValueError(error_message)
 
     return bool(price_threshold < sell_price_without_fee)
 
@@ -132,9 +137,7 @@ def filter_out_badges_with_low_sell_price(
     if user_chosen_price_threshold is None:
         threshold_name = "gem price"
     else:
-        threshold_name = (
-            f"user-chosen price threshold {user_chosen_price_threshold / 100:.2f} €"
-        )
+        threshold_name = f"user-chosen price threshold {user_chosen_price_threshold / 100:.2f} {CURRENCY_SYMBOL}"
 
     filtered_badge_data = {}
 
@@ -251,7 +254,7 @@ def find_badge_arbitrages(
             badge_arbitrages[listing_hash]["profit"] = delta
 
             if verbose:
-                print(f"{delta:.2f}€\t{listing_hash}")
+                print(f"{delta:.2f}{CURRENCY_SYMBOL}\t{listing_hash}")
 
     return badge_arbitrages
 
@@ -295,16 +298,12 @@ def print_arbitrages(
         gem_amount_as_str = gem_amount if gem_amount is None else f"{gem_amount:.0f}"
 
         print(
-            "{}Profit: {:.2f}€\t{}\t| craft pack: {} gems ({:.2f}€) | sell for {:.2f}€ ({:.2f}€ incl. fee) (#={})".format(
-                bullet_point,
-                arbitrage["profit"],
-                listing_hash_formatted_for_markdown,
-                gem_amount_as_str,
-                arbitrage["gem_price_including_fee"],
-                arbitrage["bid_without_fee"],
-                arbitrage["bid_including_fee"],
-                arbitrage["bid_volume"],
-            ),
+            f"{bullet_point}Profit: {arbitrage['profit']:.2f}{CURRENCY_SYMBOL}\t"
+            f"{listing_hash_formatted_for_markdown}\t| craft pack: {gem_amount_as_str} gems "
+            f"({arbitrage['gem_price_including_fee']:.2f}{CURRENCY_SYMBOL}) | sell for "
+            f"{arbitrage['bid_without_fee']:.2f}{CURRENCY_SYMBOL} "
+            f"({arbitrage['bid_including_fee']:.2f}{CURRENCY_SYMBOL} incl. fee) "
+            f"(#={arbitrage['bid_volume']})",
         )
 
 
@@ -332,7 +331,7 @@ def convert_arbitrages_for_batch_create_then_sell(
         if arbitrage["profit"] < profit_threshold:
             break
 
-        price_in_cents = 100 * arbitrage["bid_without_fee"]
+        price_in_cents = round(100 * arbitrage["bid_without_fee"])
         price_dict_for_listing_hashes[listing_hash] = price_in_cents
 
     if verbose:

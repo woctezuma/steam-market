@@ -3,21 +3,18 @@ import ast
 import time
 from http import HTTPStatus
 
-import requests
 from bs4 import BeautifulSoup
 
-from src.api_utils import get_rate_limits
+from src.api_utils import STEAM_CURRENCY_CODE, get_rate_limits
+from src.exceptions import UnexpectedResponseError
+from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_search import load_all_listings
-from src.personal_info import (
-    get_cookie_dict,
-    update_and_save_cookie_to_disk_if_values_changed,
-)
+from src.personal_info import get_cookie_dict
 from src.utils import (
     LISTING_TIMEOUT_IN_SECONDS,
     find_first_string_containing,
     find_first_value_for_key,
-    get_jar,
     get_listing_details_output_file_name,
     parse_ssr_query_data,
 )
@@ -62,7 +59,7 @@ def get_steam_market_listing_url(
 
 
 def get_listing_parameters() -> dict[str, str]:
-    return {"currency": "3"}
+    return {"currency": STEAM_CURRENCY_CODE}
 
 
 def figure_out_relevant_id(
@@ -81,7 +78,8 @@ def figure_out_relevant_id(
 
     has_different_actions = bool(len(set(actions)) > 1)
     if has_different_actions:
-        raise AssertionError
+        error_message = "Conflicting owner actions for the same asset."
+        raise UnexpectedResponseError(error_message)
 
     return last_relevant_asset_id
 
@@ -131,7 +129,11 @@ def parse_item_type_no_from_script(last_script: str) -> int | None:
 
             # There should only be one appID and one contextID.
             if len(app_ids) > 1 or len(context_ids) > 1:
-                raise AssertionError
+                error_message = (
+                    f"Expected a single appID and contextID, got {len(app_ids)} appIDs "
+                    f"and {len(context_ids)} contextIDs."
+                )
+                raise UnexpectedResponseError(error_message)
 
             # There should only be one assetID. However, we can try to run the rest of the code even if there are several.
             if len(ids) > 1:
@@ -170,7 +172,10 @@ def parse_item_type_no_from_script(last_script: str) -> int | None:
 
             # There should only be one javascript link.
             if len(javascript_links) > 1:
-                raise AssertionError
+                error_message = (
+                    f"Expected a single javascript link, got {len(javascript_links)}."
+                )
+                raise UnexpectedResponseError(error_message)
 
             try:
                 link_of_interest = javascript_links[0]
@@ -322,28 +327,16 @@ def get_listing_details(
     if cookie is None:
         cookie = get_cookie_dict()
 
-    has_secured_cookie = bool(len(cookie) > 0)
-
-    if has_secured_cookie:
-        resp_data = requests.get(
-            url,
-            params=req_data,
-            cookies=cookie,
-            timeout=LISTING_TIMEOUT_IN_SECONDS,
-        )
-    else:
-        resp_data = requests.get(
-            url,
-            params=req_data,
-            timeout=LISTING_TIMEOUT_IN_SECONDS,
-        )
+    resp_data = http_get(
+        url,
+        params=req_data,
+        cookie=cookie,
+        timeout=LISTING_TIMEOUT_IN_SECONDS,
+    )
+    cookie = update_cookie_from_response(cookie, resp_data)
 
     if resp_data.ok:
         html_doc = resp_data.text
-
-        if has_secured_cookie:
-            jar = get_jar(resp_data)
-            cookie = update_and_save_cookie_to_disk_if_values_changed(cookie, jar)
 
         item_nameid, is_marketable, item_type_no = parse_item_name_id(html_doc)
 

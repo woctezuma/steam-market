@@ -1,5 +1,6 @@
 # Create many booster packs (without being sure to sell them)
 
+from src.api_utils import CURRENCY_SYMBOL
 from src.creation_time_utils import get_formatted_time, get_time_struct_from_str
 from src.inventory_utils import create_booster_pack, update_and_save_next_creation_times
 from src.market_arbitrage_utils import get_filtered_badge_data
@@ -75,10 +76,8 @@ def create_packs_for_app_ids(
 
         if verbose:
             print(
-                "{}\t{:.3f}€".format(
-                    filtered_badge_data[app_id]["name"],
-                    filtered_badge_data[app_id]["gem_price"],
-                ),
+                f"{filtered_badge_data[app_id]['name']}\t"
+                f"{filtered_badge_data[app_id]['gem_price']:.3f}{CURRENCY_SYMBOL}",
             )
 
     next_creation_times = update_and_save_next_creation_times(creation_results)
