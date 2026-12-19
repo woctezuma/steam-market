@@ -1,6 +1,7 @@
 # Objective: match listing hashes with badge creation details.
 
 import random
+from decimal import Decimal
 
 from src.api_utils import CURRENCY_SYMBOL
 from src.market_listing import get_item_nameid_batch
@@ -108,8 +109,8 @@ def aggregate_badge_data(
     badge_creation_details: dict[str, dict],
     badge_matches: dict[str, str | None],
     all_listings: dict[str, dict] | None = None,
-    enforced_sack_of_gems_price: float | None = None,
-    minimum_allowed_sack_of_gems_price: float | None = None,
+    enforced_sack_of_gems_price: Decimal | None = None,
+    minimum_allowed_sack_of_gems_price: Decimal | None = None,
     *,
     retrieve_gem_price_from_scratch: bool = False,
 ) -> dict[str, dict]:
@@ -157,7 +158,7 @@ def aggregate_badge_data(
             continue
 
         sell_price_in_cents = all_listings[listing_hash]["sell_price"]
-        sell_price_in_euros = sell_price_in_cents / 100
+        sell_price_in_euros = Decimal(sell_price_in_cents) / 100
 
         aggregated_badge_data[app_id] = {}
         aggregated_badge_data[app_id]["name"] = app_name
@@ -177,8 +178,8 @@ def aggregate_badge_data(
 def load_aggregated_badge_data(
     *,
     retrieve_listings_from_scratch: bool = False,
-    enforced_sack_of_gems_price: float | None = None,
-    minimum_allowed_sack_of_gems_price: float | None = None,
+    enforced_sack_of_gems_price: Decimal | None = None,
+    minimum_allowed_sack_of_gems_price: Decimal | None = None,
     from_javascript: bool = False,
 ) -> dict[str, dict]:
     badge_creation_details = parse_badge_creation_details(

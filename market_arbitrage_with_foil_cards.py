@@ -5,6 +5,7 @@
 #
 # In summary, we do not care about buy orders here! We only care about sell orders!
 import argparse
+from decimal import Decimal
 
 from src.market_foil_utils import (
     build_dictionary_of_representative_listing_hashes,
@@ -37,9 +38,9 @@ from src.utils import (
 def apply_workflow_for_foil_cards(
     *,
     retrieve_listings_from_scratch: bool = False,
-    price_threshold_in_cents_for_a_foil_card: float | None = None,
+    price_threshold_in_cents_for_a_foil_card: Decimal | None = None,
     retrieve_gem_price_from_scratch: bool = False,
-    enforced_sack_of_gems_price: float | None = None,  # price in euros
+    enforced_sack_of_gems_price: Decimal | None = None,  # price in euros
     start_index: int = 0,
     verbose: bool = True,
 ) -> bool:
@@ -239,7 +240,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--price-threshold-in-cents-for-a-foil-card",
-        type=float,
+        type=Decimal,
         default=None,
     )
     parser.add_argument(
@@ -249,7 +250,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--enforced-sack-of-gems-price",
-        type=float,
+        type=Decimal,
         default=None,
         help="price in euros",
     )

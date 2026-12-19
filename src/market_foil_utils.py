@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from src.api_utils import CURRENCY_SYMBOL
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
@@ -291,7 +293,7 @@ def find_eligible_listing_hashes(all_listings: dict[str, dict]) -> list[str]:
 def filter_listings_with_arbitrary_price_threshold(
     all_listings: dict[str, dict],
     listing_hashes_to_filter_from: list[str],
-    price_threshold_in_cents: float | None = None,
+    price_threshold_in_cents: Decimal | None = None,
     *,
     verbose: bool = True,
 ) -> list[str]:
@@ -428,16 +430,16 @@ def try_again_to_download_goo_value(
     )
 
 
-def get_minimal_ask_price_in_euros_on_steam_market() -> float:
-    return 0.03  # in euros
+def get_minimal_ask_price_in_euros_on_steam_market() -> Decimal:
+    return Decimal("0.03")  # in euros
 
 
 def compute_unrewarding_threshold_in_gems(
-    sack_of_gems_price_in_euros: float | None = None,
+    sack_of_gems_price_in_euros: Decimal | None = None,
     *,
     retrieve_gem_price_from_scratch: bool = False,
     verbose: bool = True,
-) -> float:
+) -> Decimal:
     # The minimal price of a card is 0.03€. A sack of 1000 gems can be bought from the Steam Market at the 'ask' price.
     #
     # Therefore, we can safely discard appIDs for which the cards are unrewarding, i.e. cards would be turned into fewer
@@ -464,7 +466,7 @@ def discard_necessarily_unrewarding_app_ids(
     all_goo_details: dict[str, int | None],
     app_ids_with_unreliable_goo_details: list[str] | None = None,
     app_ids_with_unknown_goo_value: list[str] | None = None,
-    sack_of_gems_price_in_euros: float | None = None,
+    sack_of_gems_price_in_euros: Decimal | None = None,
     *,
     retrieve_gem_price_from_scratch: bool = False,
     verbose: bool = True,
@@ -559,11 +561,11 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
     app_ids_with_unknown_goo_value: list[str] | None = None,
     all_listings: dict[str, dict] | None = None,
     listing_output_file_name: str | None = None,
-    sack_of_gems_price_in_euros: float | None = None,
+    sack_of_gems_price_in_euros: Decimal | None = None,
     *,
     retrieve_gem_price_from_scratch: bool = True,
     verbose: bool = True,
-) -> dict[str, dict[str, float]]:
+) -> dict[str, dict[str, Decimal | int]]:
     if sack_of_gems_price_in_euros is None:
         # Load the price of a sack of 1000 gems
         sack_of_gems_price_in_euros = load_sack_of_gems_price(
@@ -612,7 +614,9 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
             continue
 
         goo_value_in_cents = (
-            goo_value_in_gems / num_gems_per_sack_of_gems * sack_of_gems_price_in_cents
+            Decimal(goo_value_in_gems)
+            * sack_of_gems_price_in_cents
+            / num_gems_per_sack_of_gems
         )
 
         current_listing = all_listings[listing_hash]
@@ -622,7 +626,7 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
             # NB: The ask cannot be equal to zero. So, we skip the listing because of there must be a bug.
             if verbose:
                 print(
-                    f"[!]\tImpossible ask price ({ask_in_cents / 100:.2f}{CURRENCY_SYMBOL}) for {listing_hash}",
+                    f"[!]\tImpossible ask price ({Decimal(ask_in_cents) / 100:.2f}{CURRENCY_SYMBOL}) for {listing_hash}",
                 )
             continue
 
@@ -632,7 +636,7 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
         if is_arbitrage:
             arbitrage = {
                 "profit": profit_in_cents / 100,
-                "ask": ask_in_cents / 100,
+                "ask": Decimal(ask_in_cents) / 100,
                 "goo_amount": goo_value_in_gems,
                 "goo_value": goo_value_in_cents / 100,
             }
@@ -643,7 +647,7 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
 
 
 def print_arbitrages_for_foil_cards(
-    arbitrages: dict[str, dict[str, float]],
+    arbitrages: dict[str, dict[str, Decimal | int]],
     *,
     use_numbered_bullet_points: bool = False,
 ) -> None:

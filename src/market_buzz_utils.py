@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from src.api_utils import CURRENCY_SYMBOL
 from src.download_steam_card_exchange import parse_data_from_steam_card_exchange
 from src.market_listing import get_steam_market_listing_url
@@ -163,8 +165,8 @@ def fill_in_badge_data_with_data_from_steam_card_exchange(
     aggregated_badge_data: dict[str, dict] | None = None,
     *,
     force_update_from_steam_card_exchange: bool = False,
-    enforced_sack_of_gems_price: float | None = None,
-    minimum_allowed_sack_of_gems_price: float | None = None,
+    enforced_sack_of_gems_price: Decimal | None = None,
+    minimum_allowed_sack_of_gems_price: Decimal | None = None,
 ) -> dict[str, dict]:
     if aggregated_badge_data is None:
         aggregated_badge_data = {}  # solely to silence an error for mypy type-hinting
@@ -186,7 +188,7 @@ def fill_in_badge_data_with_data_from_steam_card_exchange(
         listing_hash = aggregated_badge_data[app_id]["listing_hash"]
 
         sell_price_in_cents = all_listings[listing_hash]["sell_price"]
-        sell_price_in_euros = sell_price_in_cents / 100
+        sell_price_in_euros = Decimal(sell_price_in_cents) / 100
 
         try:
             data_from_steam_card_exchange = dico[app_id]

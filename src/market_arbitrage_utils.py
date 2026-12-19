@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Any
 
 from src.api_utils import CURRENCY_SYMBOL
@@ -9,7 +10,7 @@ from src.creation_time_utils import (
 from src.market_listing import get_steam_market_listing_url
 from src.market_order import load_market_order_data
 from src.market_utils import load_aggregated_badge_data
-from src.transaction_fee import compute_sell_price_without_fee
+from src.transaction_fee import compute_sell_price_without_fee, to_cents
 from src.utils import (
     convert_listing_hash_to_app_id,
     get_bullet_point_for_display,
@@ -79,7 +80,7 @@ def filter_out_badges_recently_crafted(
 
 def determine_whether_an_arbitrage_might_exist(
     badge_data: dict[str, Any],
-    user_chosen_price_threshold: float | None = None,
+    user_chosen_price_threshold: Decimal | None = None,
 ) -> bool:
     sell_price_including_fee = badge_data["sell_price"]
     sell_price_without_fee = compute_sell_price_without_fee(sell_price_including_fee)
@@ -123,7 +124,7 @@ def determine_whether_sell_price_is_unknown(badge_data: dict[str, Any]) -> bool:
 
 def filter_out_badges_with_low_sell_price(
     aggregated_badge_data: dict[str, dict],
-    user_chosen_price_threshold: float | None = None,
+    user_chosen_price_threshold: Decimal | None = None,
     category_name: str | None = None,
     *,
     verbose: bool = True,
@@ -190,7 +191,7 @@ def find_badge_arbitrages(
         try:
             bid_including_fee = market_order_dict[listing_hash]["bid"]
         except KeyError:
-            bid_including_fee = -1
+            bid_including_fee = Decimal(-1)
 
             if verbose:
                 print(
@@ -309,7 +310,7 @@ def print_arbitrages(
 
 def convert_arbitrages_for_batch_create_then_sell(
     badge_arbitrages: dict[str, dict],
-    profit_threshold: float = 0.01,  # profit in euros
+    profit_threshold: Decimal = Decimal("0.01"),  # profit in euros
     *,
     verbose: bool = True,
 ) -> dict[str, int]:
@@ -331,7 +332,7 @@ def convert_arbitrages_for_batch_create_then_sell(
         if arbitrage["profit"] < profit_threshold:
             break
 
-        price_in_cents = round(100 * arbitrage["bid_without_fee"])
+        price_in_cents = to_cents(arbitrage["bid_without_fee"])
         price_dict_for_listing_hashes[listing_hash] = price_in_cents
 
     if verbose:
@@ -373,8 +374,8 @@ def update_badge_arbitrages_with_latest_market_order_data(
 def get_filtered_badge_data(
     *,
     retrieve_listings_from_scratch: bool = True,
-    enforced_sack_of_gems_price: float | None = None,
-    minimum_allowed_sack_of_gems_price: float | None = None,
+    enforced_sack_of_gems_price: Decimal | None = None,
+    minimum_allowed_sack_of_gems_price: Decimal | None = None,
     quick_check_with_tracked_booster_packs: bool = False,
     check_ask_price: bool = True,
     from_javascript: bool = False,

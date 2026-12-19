@@ -4,6 +4,7 @@ import json
 import time
 from contextlib import suppress
 from datetime import timedelta
+from decimal import Decimal
 from http import HTTPStatus
 from typing import Any, Final
 
@@ -66,7 +67,9 @@ def get_market_order_headers() -> dict[str, str]:
     }
 
 
-def parse_market_order_data(result: dict[str, Any]) -> tuple[float, float, int, int]:
+def parse_market_order_data(
+    result: dict[str, Any],
+) -> tuple[Decimal, Decimal, int, int]:
     # The orderbook route wraps the payload: {"data": {"success": true, "data": {...}}}.
     # Amounts are integer minor units (cents for currency 3 = EUR).
     payload = result.get("data", result)
@@ -81,8 +84,16 @@ def parse_market_order_data(result: dict[str, Any]) -> tuple[float, float, int, 
     bid_in_cents = payload.get("amtMaxBuyOrder")
     ask_in_cents = payload.get("amtMinSellOrder")
 
-    bid_price = bid_in_cents / 100 if isinstance(bid_in_cents, (int, float)) else -1
-    ask_price = ask_in_cents / 100 if isinstance(ask_in_cents, (int, float)) else -1
+    bid_price = (
+        Decimal(str(bid_in_cents)) / 100
+        if isinstance(bid_in_cents, (int, float, Decimal))
+        else Decimal(-1)
+    )
+    ask_price = (
+        Decimal(str(ask_in_cents)) / 100
+        if isinstance(ask_in_cents, (int, float, Decimal))
+        else Decimal(-1)
+    )
 
     # Compact ladders alternate [price, volume, price, volume, ...]
     bid_volume = buy_order_ladder[1] if len(buy_order_ladder) > 1 else -1
@@ -96,7 +107,7 @@ def download_market_order_data(
     *,
     previous_market_order_data: MarketOrderData | None = None,
     verbose: bool = False,
-) -> tuple[float, float, int, int, str | None]:
+) -> tuple[Decimal, Decimal, int, int, str | None]:
     cookie = get_cookie_dict()
 
     url = get_steam_market_order_url()
@@ -135,8 +146,8 @@ def download_market_order_data(
         if verbose:
             print(f"Order book unchanged (304) for {listing_hash}.")
         return (
-            float(previous_market_order_data["bid"]),
-            float(previous_market_order_data["ask"]),
+            Decimal(str(previous_market_order_data["bid"])),
+            Decimal(str(previous_market_order_data["ask"])),
             int(previous_market_order_data["bid_volume"]),
             int(previous_market_order_data["ask_volume"]),
             previous_etag,
@@ -174,9 +185,9 @@ def download_market_order_data(
                 )
                 raise RateLimitError(error_message)
 
-        bid_price = -1
+        bid_price = Decimal(-1)
         bid_volume = -1
-        ask_price = -1
+        ask_price = Decimal(-1)
         ask_volume = -1
         # Keep the previous ETag so that a later retry can still use it.
         etag = previous_etag

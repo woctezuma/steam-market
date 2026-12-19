@@ -12,6 +12,7 @@
 # If you pay 0.31 € per sack of gems, which you then turn into booster packs, then your *badge* crafting cost is 0.62 €.
 
 import argparse
+from decimal import Decimal
 
 from src.market_arbitrage_utils import find_badge_arbitrages, print_arbitrages
 from src.market_buzz_utils import (
@@ -48,7 +49,7 @@ def apply_workflow(
     retrieve_listings_with_another_rarity_tag_from_scratch: bool = False,
     retrieve_market_orders_online: bool = True,
     focus_on_listing_hashes_never_seen_before: bool = True,
-    price_threshold_in_cents: float | None = None,
+    price_threshold_in_cents: Decimal | None = None,
     drop_rate_estimates_for_common_rarity: DropRateEstimates | None = None,
     num_packs_to_display: int = 10,
     enforce_cooldown: bool = True,
@@ -218,7 +219,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
     )
-    parser.add_argument("--price-threshold-in-cents", type=float, default=None)
+    parser.add_argument("--price-threshold-in-cents", type=Decimal, default=None)
     parser.add_argument("--num-packs-to-display", type=int, default=100)
     parser.add_argument(
         "--enforce-cooldown",
