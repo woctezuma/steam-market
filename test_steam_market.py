@@ -4479,7 +4479,9 @@ class TestCreationTimeUtilsDeepMethods(unittest.TestCase):
                 "src.creation_time_utils.get_current_time",
                 return_value=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
             ),
-            pytest.raises(ValueError, match="day is out of range"),
+            pytest.raises(
+                ValueError, match=r"day is out of range|day 29 must be in range"
+            ),
         ):
             creation_time_utils.get_time_struct_from_str("29 Feb @ 12:00pm")
 
