@@ -17,7 +17,7 @@ Arbitrages could consist in:
 
 ## Requirements
 
--   Install the latest version of [Python 3.X](https://www.python.org/downloads/) (at least version 3.12; versions 3.12, 3.13 and 3.15 are covered by the CI test matrix).
+-   Install the latest version of [Python 3.X](https://www.python.org/downloads/) (at least version 3.12; versions 3.12, 3.13, 3.14 and 3.15 are covered by the CI test matrix).
 -   Install the required packages:
 
 ```bash
@@ -73,9 +73,16 @@ I have been using the following entries, but you might not need to use all of th
 
 ### Gem cost for crafting Booster Packs
 
-To have access to the gem cost for crafting Booster Packs, you will need to manually copy information available [here](https://steamcommunity.com/tradingcards/boostercreator/).
+To have access to the gem cost for crafting Booster Packs, refresh the local copy of [the Booster Creation webpage](https://steamcommunity.com/tradingcards/boostercreator/) with:
 
-<details><summary>How to list craftable packs with the Booster Creation webpage</summary>
+```bash
+python -m src.update_booster_game_creator
+```
+
+This downloads the webpage, extracts the pack list initialized by `CBoosterCreatorPage.Init`, and writes it to `data/booster_game_creator_from_javascript.txt` (existing `#` header lines are preserved).
+Packs unavailable because they were crafted less than 24 hours ago are kept on purpose: their `next_creation_time` is read by [`src/parsing_utils.py`](src/parsing_utils.py), so no manual clean-up is needed.
+
+<details><summary>Manual alternative</summary>
 <p>
 
 1. Press `<Ctrl-U>` to display the HTML code of [the Booster Creation webpage](https://steamcommunity.com/tradingcards/boostercreator/). 
@@ -85,23 +92,8 @@ To have access to the gem cost for crafting Booster Packs, you will need to manu
     
 3. Paste the line to `data/booster_game_creator_from_javascript.txt`.
 
-4. Strip mentions of packs unavailable because they were crafted less than 24 hours ago. For instance:
-   ```json
-   {"appid":996580,"name":"Spyro\u2122 Reignited Trilogy","series":1,"price":"400",
-   "unavailable":true,"available_at_time":"4 Sep @ 7:06pm"}
-    ```
-    should be replaced with:
-   ```json
-   {"appid":996580,"name":"Spyro\u2122 Reignited Trilogy","series":1,"price":"400"}
-    ```    
 </p>
 </details>
-
-   To do so, with [Visual Studio Code](https://code.visualstudio.com/), press `<Ctrl-H>` and remove occurrences of :<br/>
-![Visual Studio Code: remove mentions of unavailability](https://github.com/woctezuma/steam-market/wiki/img/sw2fFnT.png)
-   ```regexp
-   ,"unavailable":true,"available_at_time":"[\w ]*@[\w :]*"
-   ```
 
 ## Usage
 
