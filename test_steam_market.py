@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import unittest
 from decimal import Decimal
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -14,7 +15,7 @@ from unittest import mock
 import pytest
 import requests
 import responses
-from requests.exceptions import ConnectionError
+from requests.exceptions import ConnectionError, ReadTimeout
 
 import market_arbitrage
 from src import (
@@ -28,6 +29,7 @@ from src import (
     inventory_utils,
     json_utils,
     list_possible_lures,
+    market_arbitrage_utils,
     market_buzz_utils,
     market_foil_utils,
     market_gamble_utils,
@@ -43,7 +45,13 @@ from src import (
     update_booster_game_creator,
     utils,
 )
-from src.exceptions import MaxConsecutiveFailuresError
+from src.exceptions import (
+    MaxConsecutiveFailuresError,
+    MissingCookieError,
+    MissingDataError,
+    RateLimitError,
+    UnexpectedResponseError,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent
 
@@ -1706,6 +1714,3026 @@ class TestInventoryUtilsMethods(unittest.TestCase):
             headers["Content-Type"]
             == "application/x-www-form-urlencoded; charset=UTF-8"
         )
+
+
+class TestMarketFoilUtilsDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_load_and_save_all_goo_details_roundtrip() -> None:
+        all_goo_details = {"1": 100, "2": None}
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "goo_details.json")
+
+            assert (
+                market_foil_utils.load_all_goo_details(file_name, verbose=False) == {}
+            )
+
+            market_foil_utils.save_all_goo_details(all_goo_details, file_name)
+
+            assert (
+                market_foil_utils.load_all_goo_details(file_name, verbose=False)
+                == all_goo_details
+            )
+
+    @staticmethod
+    def test_filter_out_listing_hashes_if_goo_details_are_already_known() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "goo_details.json")
+            market_foil_utils.save_all_goo_details({"1": 100}, file_name)
+
+            filtered = market_foil_utils.filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
+                ["1-A Booster Pack", "2-B Booster Pack"],
+                file_name,
+                verbose=False,
+            )
+
+        assert filtered == ["2-B Booster Pack"]
+
+    @staticmethod
+    def test_propagate_filter_to_representative_listing_hashes() -> None:
+        assert market_foil_utils.propagate_filter_to_representative_listing_hashes(
+            ["1-B Booster Pack", "2-C Booster Pack"],
+            ["1-A Booster Pack"],
+        ) == ["1-B Booster Pack"]
+
+    @staticmethod
+    def test_query_goo_value() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                market_foil_utils.get_steam_goo_value_url(),
+                json={"goo_value": 100},
+                status=200,
+            )
+
+            assert market_foil_utils.query_goo_value("753", 15, verbose=False) == 100
+
+    @staticmethod
+    def test_query_goo_value_http_error() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                market_foil_utils.get_steam_goo_value_url(),
+                status=500,
+            )
+
+            assert market_foil_utils.query_goo_value("753", 15, verbose=False) is None
+
+    @staticmethod
+    def test_get_listings_for_foil_cards() -> None:
+        all_listings = market_foil_utils.get_listings_for_foil_cards(
+            retrieve_listings_from_scratch=False,
+            verbose=False,
+        )
+
+        assert all_listings
+
+        with mock.patch(
+            "src.market_foil_utils.update_all_listings_for_foil_cards",
+        ) as update_mock:
+            market_foil_utils.get_listings_for_foil_cards(
+                retrieve_listings_from_scratch=True,
+                verbose=False,
+            )
+
+        update_mock.assert_called_once_with(start_index=0)
+
+    @staticmethod
+    def test_get_item_type_no_for_trading_cards_with_listing_details() -> None:
+        assert (
+            market_foil_utils.get_item_type_no_for_trading_cards(
+                listing_hash="1-A Booster Pack",
+                all_listing_details={"1-A Booster Pack": {"item_type_no": 7}},
+                verbose=False,
+            )
+            == 7
+        )
+
+        with mock.patch(
+            "src.market_foil_utils.update_all_listing_details",
+            return_value={"1-A Booster Pack": {"item_type_no": 9}},
+        ) as update_mock:
+            assert (
+                market_foil_utils.get_item_type_no_for_trading_cards(
+                    listing_hash="1-A Booster Pack",
+                    all_listing_details={},
+                    verbose=False,
+                )
+                == 9
+            )
+
+        update_mock.assert_called_once()
+
+    @staticmethod
+    def test_determine_whether_an_arbitrage_might_exist_for_foil_cards() -> None:
+        all_listings = {
+            "1-A Booster Pack": {"sell_price": 10},
+            "2-B Booster Pack": {"sell_price": 0},
+            "3-C Booster Pack": {"sell_price": 10},
+            "4-D Booster Pack": {"sell_price": 10},
+            "5-E Booster Pack": {"sell_price": 10},
+            "6-F Booster Pack": {"sell_price": 10},
+        }
+        all_goo_details = {"1": 1000, "3": 100, "4": None, "6": 1000}
+
+        arbitrages = (
+            market_foil_utils.determine_whether_an_arbitrage_might_exist_for_foil_cards(
+                list(all_listings),
+                all_goo_details,
+                app_ids_with_unreliable_goo_details=["5"],
+                app_ids_with_unknown_goo_value=["6"],
+                all_listings=all_listings,
+                sack_of_gems_price_in_euros=Decimal("0.40"),
+                verbose=False,
+            )
+        )
+
+        assert set(arbitrages) == {"1-A Booster Pack"}
+        assert arbitrages["1-A Booster Pack"]["profit"] == Decimal("0.30")
+        assert arbitrages["1-A Booster Pack"]["ask"] == Decimal("0.1")
+        assert arbitrages["1-A Booster Pack"]["goo_amount"] == 1000
+        assert arbitrages["1-A Booster Pack"]["goo_value"] == Decimal("0.4")
+
+    @staticmethod
+    def test_print_arbitrages_for_foil_cards() -> None:
+        arbitrages: dict[str, dict[str, Decimal | int]] = {
+            "1-A Booster Pack": {
+                "profit": Decimal("0.30"),
+                "ask": Decimal("0.1"),
+                "goo_amount": 1000,
+                "goo_value": Decimal("0.4"),
+            },
+            "2-B Booster Pack": {
+                "profit": Decimal("0.10"),
+                "ask": Decimal("0.2"),
+                "goo_amount": 100,
+                "goo_value": Decimal("0.3"),
+            },
+        }
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            market_foil_utils.print_arbitrages_for_foil_cards(
+                arbitrages,
+                use_numbered_bullet_points=True,
+            )
+
+        output = buffer.getvalue()
+        assert "# Results for arbitrages with foil cards" in output
+        assert "1.   Profit: 0.30" in output
+        assert output.index("1-A Booster Pack") < output.index("2-B Booster Pack")
+        assert "%20" in output
+
+    @staticmethod
+    def test_find_representative_listing_hash_for_app_id() -> None:
+        groups_by_app_id = {"1": ["1-B", "1-A"], "2": ["2-C"]}
+
+        assert (
+            market_foil_utils.find_representative_listing_hash_for_app_id(
+                "1",
+                groups_by_app_id,
+            )
+            == "1-A"
+        )
+        assert (
+            market_foil_utils.find_representative_listing_hash_for_app_id(
+                "1",
+                groups_by_app_id,
+                listing_candidates=["1-A", "1-B"],
+                dictionary_of_representative_listing_hashes={"1": ["1-B"]},
+            )
+            == "1-B"
+        )
+        assert (
+            market_foil_utils.find_representative_listing_hash_for_app_id(
+                "2",
+                groups_by_app_id,
+                listing_candidates=["1-A"],
+            )
+            == ""
+        )
+
+    @staticmethod
+    def test_find_item_type_for_app_id() -> None:
+        groups_by_app_id = {"1": ["1-A"]}
+
+        assert (
+            market_foil_utils.find_item_type_for_app_id(
+                "1",
+                groups_by_app_id,
+                ["1-A"],
+                all_listing_details={"1-A": {"item_type_no": 15}},
+            )
+            == 15
+        )
+        assert (
+            market_foil_utils.find_item_type_for_app_id(
+                "1",
+                groups_by_app_id,
+                ["1-A"],
+                all_listing_details={},
+            )
+            is None
+        )
+
+    @staticmethod
+    def test_build_dictionary_of_representative_listing_hashes() -> None:
+        all_listing_details = {
+            "1-A": {"item_type_no": 2},
+            "1-B": {"item_type_no": 3},
+            "1-C": {"other": 1},
+            "2-D": {"item_type_no": 5},
+        }
+
+        assert market_foil_utils.build_dictionary_of_representative_listing_hashes(
+            all_listing_details,
+        ) == {"1": ["1-A", "1-B"], "2": ["2-D"]}
+
+    @staticmethod
+    def test_download_goo_value_for_app_id() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                market_foil_utils.get_steam_goo_value_url(),
+                json={"goo_value": 100},
+                status=200,
+            )
+
+            goo_value = market_foil_utils.download_goo_value_for_app_id(
+                "1",
+                {"1": ["1-A"]},
+                ["1-A"],
+                all_listing_details={"1-A": {"item_type_no": 15}},
+                verbose=False,
+            )
+
+        assert goo_value == 100
+
+    @staticmethod
+    def test_download_missing_goo_details() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            goo_file = str(Path(tmp_dir) / "goo_details.json")
+            market_foil_utils.save_all_goo_details({"1": 100}, goo_file)
+
+            with responses.RequestsMock(
+                assert_all_requests_are_fired=False,
+            ) as local_mock:
+                local_mock.add(
+                    responses.GET,
+                    market_foil_utils.get_steam_goo_value_url(),
+                    json={"goo_value": 50},
+                    status=200,
+                )
+
+                all_goo_details = market_foil_utils.download_missing_goo_details(
+                    {"1": ["1-A"], "2": ["2-B"]},
+                    ["1-A", "2-B"],
+                    all_listing_details={
+                        "1-A": {"item_type_no": 15},
+                        "2-B": {"item_type_no": 15},
+                    },
+                    goo_details_file_name_for_for_foil_cards=goo_file,
+                    enforced_app_ids_to_process=["1"],
+                    num_queries_between_save=1,
+                    verbose=False,
+                )
+
+            assert all_goo_details == {"1": 50, "2": 50}
+            assert market_foil_utils.load_all_goo_details(goo_file, verbose=False) == {
+                "1": 50,
+                "2": 50,
+            }
+
+    @staticmethod
+    def test_download_missing_goo_details_nothing_to_process() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            goo_file = str(Path(tmp_dir) / "goo_details.json")
+            market_foil_utils.save_all_goo_details({"1": 100}, goo_file)
+
+            all_goo_details = market_foil_utils.download_missing_goo_details(
+                {"1": ["1-A"]},
+                ["1-A"],
+                all_listing_details={"1-A": {"item_type_no": 15}},
+                goo_details_file_name_for_for_foil_cards=goo_file,
+                verbose=False,
+            )
+
+        assert all_goo_details == {"1": 100}
+
+    @staticmethod
+    def test_find_app_ids_with_unknown_item_type_for_their_representatives() -> None:
+        unknown = market_foil_utils.find_app_ids_with_unknown_item_type_for_their_representatives(
+            {"1": ["1-A"], "2": ["2-B"]},
+            ["1-A", "2-B"],
+            all_listing_details={"1-A": {"item_type_no": 15}},
+            verbose=False,
+        )
+
+        assert unknown == ["2"]
+
+    @staticmethod
+    def test_try_again_to_download_item_type() -> None:
+        with mock.patch(
+            "src.market_foil_utils.update_all_listing_details",
+        ) as update_mock:
+            market_foil_utils.try_again_to_download_item_type(
+                ["1"],
+                ["1-A Booster Pack", "2-B Booster Pack"],
+                "listing_details.json",
+            )
+
+        update_mock.assert_called_once_with(
+            listing_hashes=["1-A Booster Pack"],
+            listing_details_output_file_name="listing_details.json",
+        )
+
+    @staticmethod
+    def test_try_again_to_download_goo_value() -> None:
+        with mock.patch(
+            "src.market_foil_utils.download_missing_goo_details",
+        ) as download_mock:
+            market_foil_utils.try_again_to_download_goo_value(
+                ["1", "3"],
+                ["1-A Booster Pack", "2-B Booster Pack"],
+                {"1": ["1-A Booster Pack"]},
+            )
+
+        download_mock.assert_called_once_with(
+            groups_by_app_id={"1": ["1-A Booster Pack"]},
+            listing_candidates=["1-A Booster Pack", "2-B Booster Pack"],
+            enforced_app_ids_to_process=["1"],
+        )
+
+
+MOCK_STEAM_INVENTORY = {
+    "rgDescriptions": {
+        "desc1": {
+            "market_hash_name": "290970-1849 Booster Pack",
+            "appid": "290970",
+            "classid": "class1",
+            "instanceid": "inst1",
+            "type": "Booster Pack",
+            "marketable": 1,
+        },
+        "desc2": {
+            "market_hash_name": "440-TF2 Booster Pack",
+            "appid": "440",
+            "classid": "class2",
+            "instanceid": "inst2",
+            "type": "Booster Pack",
+            "marketable": 0,
+        },
+    },
+    "rgInventory": {
+        "item1": {
+            "classid": "class1",
+            "instanceid": "inst1",
+            "id": "asset111",
+            "amount": "1",
+            "pos": 1,
+        },
+        "item2": {
+            "classid": "class2",
+            "instanceid": "inst2",
+            "id": "asset222",
+            "amount": "1",
+            "pos": 2,
+        },
+    },
+}
+
+
+class TestInventoryUtilsDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_get_steam_inventory_file_name() -> None:
+        assert inventory_utils.get_steam_inventory_file_name("123").endswith(
+            "inventory_123.json",
+        )
+
+    @staticmethod
+    def test_download_and_load_steam_inventory() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                inventory_utils.get_steam_inventory_url(profile_id="123"),
+                json=MOCK_STEAM_INVENTORY,
+                status=200,
+            )
+
+            downloaded = inventory_utils.download_steam_inventory(
+                profile_id="123",
+                save_to_disk=True,
+            )
+
+            assert downloaded == MOCK_STEAM_INVENTORY
+
+            assert (
+                inventory_utils.load_steam_inventory_from_disk(profile_id="123")
+                == MOCK_STEAM_INVENTORY
+            )
+
+            assert (
+                inventory_utils.load_steam_inventory(
+                    profile_id="123",
+                    update_steam_inventory=True,
+                )
+                == MOCK_STEAM_INVENTORY
+            )
+
+    @staticmethod
+    def test_download_steam_inventory_http_error() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                inventory_utils.get_steam_inventory_url(profile_id="123"),
+                status=500,
+            )
+
+            assert (
+                inventory_utils.download_steam_inventory(
+                    profile_id="123",
+                    save_to_disk=False,
+                )
+                is None
+            )
+
+    @staticmethod
+    def test_load_steam_inventory_from_disk_falls_back_to_download() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                inventory_utils.get_steam_inventory_url(profile_id="999"),
+                json=MOCK_STEAM_INVENTORY,
+                status=200,
+            )
+
+            assert (
+                inventory_utils.load_steam_inventory_from_disk(profile_id="999")
+                == MOCK_STEAM_INVENTORY
+            )
+
+    @staticmethod
+    def test_create_booster_pack_success() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.POST,
+                inventory_utils.get_steam_booster_pack_creation_url(),
+                json={"purchase_result": {"success": 1}},
+                status=200,
+            )
+
+            result = inventory_utils.create_booster_pack("440", verbose=False)
+
+        assert result == {"purchase_result": {"success": 1}}
+
+    @staticmethod
+    def test_create_booster_pack_missing_cookie() -> None:
+        with (
+            mock.patch("src.inventory_utils.get_cookie_dict", return_value={}),
+            pytest.raises(MissingCookieError, match="secured Steam cookie"),
+        ):
+            inventory_utils.create_booster_pack("440", verbose=False)
+
+    @staticmethod
+    def test_create_booster_pack_http_errors() -> None:
+        for status_code in (500, 401):
+            with responses.RequestsMock(
+                assert_all_requests_are_fired=False,
+            ) as local_mock:
+                local_mock.add(
+                    responses.POST,
+                    inventory_utils.get_steam_booster_pack_creation_url(),
+                    status=status_code,
+                )
+
+                assert inventory_utils.create_booster_pack("440", verbose=False) is None
+
+    @staticmethod
+    def test_sell_booster_pack_success() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.POST,
+                inventory_utils.get_steam_market_sell_url(),
+                json={"success": True, "requires_confirmation": 0},
+                status=200,
+            )
+
+            result = inventory_utils.sell_booster_pack(
+                asset_id="asset111",
+                price_in_cents=23,
+                verbose=False,
+            )
+
+        assert result == {"success": True, "requires_confirmation": 0}
+
+    @staticmethod
+    def test_sell_booster_pack_unsuccessful_result() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.POST,
+                inventory_utils.get_steam_market_sell_url(),
+                json={"success": False},
+                status=200,
+            )
+
+            result = inventory_utils.sell_booster_pack(
+                asset_id="asset111",
+                price_in_cents=23,
+                verbose=False,
+            )
+
+        assert result == {"success": False}
+
+    @staticmethod
+    def test_sell_booster_pack_http_error() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.POST,
+                inventory_utils.get_steam_market_sell_url(),
+                status=400,
+            )
+
+            assert (
+                inventory_utils.sell_booster_pack(
+                    asset_id="asset111",
+                    price_in_cents=23,
+                    verbose=False,
+                )
+                is None
+            )
+
+    @staticmethod
+    def test_sell_booster_pack_missing_cookie() -> None:
+        with (
+            mock.patch("src.inventory_utils.get_cookie_dict", return_value={}),
+            pytest.raises(MissingCookieError, match="secured Steam cookie"),
+        ):
+            inventory_utils.sell_booster_pack(
+                asset_id="asset111",
+                price_in_cents=23,
+                verbose=False,
+            )
+
+    @staticmethod
+    def test_retrieve_asset_id() -> None:
+        assert (
+            inventory_utils.retrieve_asset_id(
+                "290970-1849 Booster Pack",
+                MOCK_STEAM_INVENTORY,
+                verbose=False,
+            )
+            == "asset111"
+        )
+        assert (
+            inventory_utils.retrieve_asset_id(
+                "440-TF2 Booster Pack",
+                MOCK_STEAM_INVENTORY,
+                focus_on_marketable_items=False,
+                verbose=False,
+            )
+            == "asset222"
+        )
+        assert (
+            inventory_utils.retrieve_asset_id(
+                "440-TF2 Booster Pack",
+                MOCK_STEAM_INVENTORY,
+                focus_on_marketable_items=True,
+                verbose=False,
+            )
+            == "asset222"
+        )
+        assert (
+            inventory_utils.retrieve_asset_id(
+                "999-Unknown Booster Pack",
+                MOCK_STEAM_INVENTORY,
+                verbose=False,
+            )
+            is None
+        )
+
+    @staticmethod
+    def test_retrieve_asset_id_without_inventory() -> None:
+        with mock.patch(
+            "src.inventory_utils.load_steam_inventory",
+            return_value=None,
+        ):
+            assert (
+                inventory_utils.retrieve_asset_id(
+                    "290970-1849 Booster Pack",
+                    verbose=False,
+                )
+                is None
+            )
+
+        assert (
+            inventory_utils.retrieve_asset_id(
+                "290970-1849 Booster Pack",
+                {},
+                verbose=False,
+            )
+            is None
+        )
+
+    @staticmethod
+    def test_create_booster_packs_for_batch() -> None:
+        with mock.patch(
+            "src.inventory_utils.create_booster_pack",
+            side_effect=lambda app_id, **_kwargs: (
+                {"appid": app_id} if app_id == "1" else None
+            ),
+        ):
+            results = inventory_utils.create_booster_packs_for_batch(
+                ["1-A Booster Pack", "2-B Booster Pack"],
+            )
+
+        assert results == {
+            "1-A Booster Pack": {"appid": "1"},
+            "2-B Booster Pack": None,
+        }
+
+    @staticmethod
+    def test_sell_booster_packs_for_batch() -> None:
+        with (
+            mock.patch(
+                "src.inventory_utils.load_steam_inventory",
+                return_value=MOCK_STEAM_INVENTORY,
+            ),
+            mock.patch(
+                "src.inventory_utils.sell_booster_pack",
+                return_value={"success": True},
+            ) as sell_mock,
+        ):
+            results = inventory_utils.sell_booster_packs_for_batch(
+                {
+                    "290970-1849 Booster Pack": 23,
+                    "999-Unknown Booster Pack": 10,
+                },
+                update_steam_inventory=False,
+            )
+
+        assert results == {"290970-1849 Booster Pack": {"success": True}}
+        sell_mock.assert_called_once_with(asset_id="asset111", price_in_cents=23)
+
+    @staticmethod
+    def test_create_then_sell_booster_packs_for_batch() -> None:
+        creation_results = {"1-A Booster Pack": {"success": 1}}
+        sale_results = {"1-A Booster Pack": {"success": True}}
+
+        with (
+            mock.patch(
+                "src.inventory_utils.create_booster_packs_for_batch",
+                return_value=creation_results,
+            ) as create_mock,
+            mock.patch(
+                "src.inventory_utils.sell_booster_packs_for_batch",
+                return_value=sale_results,
+            ) as sell_mock,
+            mock.patch(
+                "src.inventory_utils.update_and_save_next_creation_times",
+            ) as update_mock,
+        ):
+            result = inventory_utils.create_then_sell_booster_packs_for_batch(
+                {"1-A Booster Pack": 23},
+            )
+
+        assert result == (creation_results, sale_results)
+        create_mock.assert_called_once_with(["1-A Booster Pack"])
+        sell_mock.assert_called_once()
+        update_mock.assert_called_once_with(creation_results)
+
+    @staticmethod
+    def test_update_and_save_next_creation_times() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "next_creation_times.json")
+
+            next_creation_times = inventory_utils.update_and_save_next_creation_times(
+                {
+                    "1-A Booster Pack": {"success": 1},
+                    "2-B Booster Pack": None,
+                },
+                next_creation_time_file_name=file_name,
+            )
+
+            assert set(next_creation_times) == {"1"}
+            assert Path(file_name).exists()
+
+            saved_content = Path(file_name).read_text(encoding="utf-8")
+
+            unchanged = inventory_utils.update_and_save_next_creation_times(
+                {"2-B Booster Pack": None},
+                verbose=False,
+                next_creation_time_file_name=file_name,
+            )
+
+            assert set(unchanged) == {"1"}
+            assert Path(file_name).read_text(encoding="utf-8") == saved_content
+
+
+class TestMarketArbitrageUtilsMethods(unittest.TestCase):
+    @staticmethod
+    def test_determine_whether_booster_pack_was_crafted_at_least_once() -> None:
+        assert (
+            market_arbitrage_utils.determine_whether_booster_pack_was_crafted_at_least_once(
+                {"next_creation_time": None},
+            )
+            is False
+        )
+        assert (
+            market_arbitrage_utils.determine_whether_booster_pack_was_crafted_at_least_once(
+                {"next_creation_time": "14 Sep @ 10:48pm"},
+            )
+            is True
+        )
+
+    @staticmethod
+    def test_filter_out_badges_never_crafted() -> None:
+        badge_data: dict[str, dict] = {
+            "1": {"next_creation_time": "14 Sep @ 10:48pm"},
+            "2": {"next_creation_time": None},
+        }
+
+        assert market_arbitrage_utils.filter_out_badges_never_crafted(
+            badge_data,
+            verbose=False,
+        ) == {"1": {"next_creation_time": "14 Sep @ 10:48pm"}}
+
+    @staticmethod
+    def test_filter_out_badges_recently_crafted() -> None:
+        next_creation_time = creation_time_utils.get_formatted_time(
+            creation_time_utils.get_current_time() + datetime.timedelta(hours=1),
+        )
+        badge_data: dict[str, dict] = {
+            "1": {"next_creation_time": None},
+            "2": {"next_creation_time": next_creation_time},
+        }
+
+        assert market_arbitrage_utils.filter_out_badges_recently_crafted(
+            badge_data,
+            verbose=False,
+        ) == {"1": {"next_creation_time": None}}
+
+    @staticmethod
+    def test_determine_whether_an_arbitrage_might_exist() -> None:
+        assert (
+            market_arbitrage_utils.determine_whether_an_arbitrage_might_exist(
+                {"sell_price": Decimal("1.00"), "gem_price": Decimal("0.50")},
+            )
+            is True
+        )
+        assert (
+            market_arbitrage_utils.determine_whether_an_arbitrage_might_exist(
+                {"sell_price": Decimal("1.00"), "gem_price": Decimal("0.90")},
+            )
+            is False
+        )
+        assert (
+            market_arbitrage_utils.determine_whether_an_arbitrage_might_exist(
+                {"sell_price": Decimal("1.00")},
+                user_chosen_price_threshold=Decimal("0.50"),
+            )
+            is True
+        )
+
+        with pytest.raises(ValueError, match="No price threshold"):
+            market_arbitrage_utils.determine_whether_an_arbitrage_might_exist(
+                {"sell_price": Decimal("1.00")},
+            )
+
+    @staticmethod
+    def test_determine_whether_sell_price_is_unknown() -> None:
+        assert (
+            market_arbitrage_utils.determine_whether_sell_price_is_unknown(
+                {"sell_price": Decimal(-1)},
+            )
+            is True
+        )
+        assert (
+            market_arbitrage_utils.determine_whether_sell_price_is_unknown(
+                {"sell_price": Decimal(0)},
+            )
+            is True
+        )
+        assert (
+            market_arbitrage_utils.determine_whether_sell_price_is_unknown(
+                {"sell_price": Decimal("0.50")},
+            )
+            is False
+        )
+
+    @staticmethod
+    def test_filter_out_badges_with_low_sell_price() -> None:
+        badge_data = {
+            "1": {"sell_price": Decimal("1.00"), "gem_price": Decimal("0.50")},
+            "2": {"sell_price": Decimal("1.00"), "gem_price": Decimal("0.90")},
+            "3": {"sell_price": Decimal(-1), "gem_price": Decimal("0.90")},
+        }
+
+        filtered = market_arbitrage_utils.filter_out_badges_with_low_sell_price(
+            badge_data,
+            verbose=False,
+        )
+
+        assert set(filtered) == {"1", "3"}
+
+        market_arbitrage_utils.filter_out_badges_with_low_sell_price(
+            badge_data,
+            user_chosen_price_threshold=Decimal("0.40"),
+            category_name="emoticons",
+            verbose=True,
+        )
+
+        assert (
+            market_arbitrage_utils.filter_out_badges_with_low_sell_price(
+                {"4": {"sell_price": Decimal("1.00")}},
+                user_chosen_price_threshold=Decimal("0.95"),
+                verbose=False,
+            )
+            == {}
+        )
+
+    @staticmethod
+    def test_find_badge_arbitrages() -> None:
+        badge_data = {
+            "1": {
+                "gem_price": Decimal("0.50"),
+                "listing_hash": "1-A Booster Pack",
+                "name": "A",
+                "gem_amount": 100,
+                "sell_price": Decimal("1.00"),
+            },
+            "2": {
+                "gem_price": Decimal("0.50"),
+                "listing_hash": "2-B Booster Pack",
+                "sell_price": Decimal("1.00"),
+            },
+            "3": {
+                "gem_price": Decimal("0.50"),
+                "listing_hash": "3-C Booster Pack",
+                "sell_price": Decimal("1.00"),
+            },
+            "4": {
+                "gem_price": Decimal("0.50"),
+                "listing_hash": "4-D Booster Pack",
+                "sell_price": Decimal("1.00"),
+            },
+        }
+        market_order_dict = {
+            "1-A Booster Pack": {
+                "bid": Decimal("1.00"),
+                "ask": Decimal("1.10"),
+                "ask_volume": 5,
+                "bid_volume": 7,
+                "is_marketable": True,
+            },
+            "2-B Booster Pack": {
+                "bid": Decimal("0.10"),
+                "ask": Decimal("1.10"),
+                "ask_volume": 5,
+                "bid_volume": 7,
+                "is_marketable": True,
+            },
+            "4-D Booster Pack": {
+                "bid": Decimal("1.00"),
+                "ask": Decimal("1.10"),
+                "ask_volume": 5,
+                "bid_volume": 7,
+                "is_marketable": True,
+            },
+        }
+
+        arbitrages = market_arbitrage_utils.find_badge_arbitrages(
+            badge_data,
+            market_order_dict,
+            verbose=True,
+        )
+
+        assert set(arbitrages) == {"1-A Booster Pack", "4-D Booster Pack"}
+
+        arbitrage = arbitrages["1-A Booster Pack"]
+        assert arbitrage["app_id"] == "1"
+        assert arbitrage["name"] == "A"
+        assert arbitrage["gem_amount"] == 100
+        assert arbitrage["profit"] == Decimal("0.37")
+        assert arbitrage["bid_without_fee"] == Decimal("0.87")
+        assert arbitrage["is_marketable"] is True
+
+        assert arbitrages["4-D Booster Pack"]["name"] is None
+        assert arbitrages["4-D Booster Pack"]["gem_amount"] is None
+
+        with mock.patch(
+            "src.market_arbitrage_utils.load_market_order_data",
+            return_value=market_order_dict,
+        ) as load_mock:
+            arbitrages = market_arbitrage_utils.find_badge_arbitrages(badge_data)
+
+        assert set(arbitrages) == {"1-A Booster Pack", "4-D Booster Pack"}
+        load_mock.assert_called_once()
+
+    @staticmethod
+    def test_print_arbitrages() -> None:
+        arbitrages = {
+            "1-A Booster Pack": {
+                "profit": Decimal("0.37"),
+                "is_marketable": True,
+                "gem_amount": 100,
+                "gem_price_including_fee": Decimal("0.50"),
+                "bid_without_fee": Decimal("0.87"),
+                "bid_including_fee": Decimal("1.00"),
+                "bid_volume": 7,
+            },
+            "2-B Booster Pack": {
+                "profit": Decimal("0.20"),
+                "is_marketable": False,
+                "gem_amount": 100,
+                "gem_price_including_fee": Decimal("0.50"),
+                "bid_without_fee": Decimal("0.87"),
+                "bid_including_fee": Decimal("1.00"),
+                "bid_volume": 7,
+            },
+            "3-C Booster Pack": {
+                "profit": Decimal("0.10"),
+                "is_marketable": True,
+                "gem_amount": None,
+                "gem_price_including_fee": Decimal("0.50"),
+                "bid_without_fee": Decimal("0.87"),
+                "bid_including_fee": Decimal("1.00"),
+                "bid_volume": 7,
+            },
+        }
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            market_arbitrage_utils.print_arbitrages(
+                arbitrages,
+                use_numbered_bullet_points=True,
+            )
+
+        output = buffer.getvalue()
+        assert "1.   Profit: 0.37" in output
+        assert "2-B Booster Pack" not in output
+        assert "craft pack: None gems" in output
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            market_arbitrage_utils.print_arbitrages(
+                arbitrages,
+                use_hyperlink=True,
+            )
+
+        assert "[[store](https://store.steampowered.com/app/1/)" in buffer.getvalue()
+
+    @staticmethod
+    def test_convert_arbitrages_for_batch_create_then_sell() -> None:
+        arbitrages = {
+            "1-A Booster Pack": {
+                "profit": Decimal("0.37"),
+                "is_marketable": True,
+                "bid_without_fee": Decimal("0.87"),
+            },
+            "2-B Booster Pack": {
+                "profit": Decimal("0.20"),
+                "is_marketable": False,
+                "bid_without_fee": Decimal("0.87"),
+            },
+            "3-C Booster Pack": {
+                "profit": Decimal("0.005"),
+                "is_marketable": True,
+                "bid_without_fee": Decimal("0.87"),
+            },
+        }
+
+        assert market_arbitrage_utils.convert_arbitrages_for_batch_create_then_sell(
+            arbitrages,
+            verbose=False,
+        ) == {"1-A Booster Pack": 87}
+
+    @staticmethod
+    def test_update_badge_arbitrages_with_latest_market_order_data() -> None:
+        badge_data = {
+            "1": {
+                "gem_price": Decimal("0.50"),
+                "listing_hash": "1-A Booster Pack",
+                "sell_price": Decimal("1.00"),
+            },
+            "2": {
+                "gem_price": Decimal("0.50"),
+                "listing_hash": "2-B Booster Pack",
+                "sell_price": Decimal("1.00"),
+            },
+        }
+        arbitrage_data = {
+            "1-A Booster Pack": {"is_marketable": True, "profit": Decimal("0.37")},
+            "2-B Booster Pack": {"is_marketable": False, "profit": Decimal("0.20")},
+        }
+        market_order_dict = {
+            "1-A Booster Pack": {
+                "bid": Decimal("1.00"),
+                "ask": Decimal("1.10"),
+                "ask_volume": 5,
+                "bid_volume": 7,
+                "is_marketable": True,
+            },
+        }
+
+        with mock.patch(
+            "src.market_arbitrage_utils.load_market_order_data",
+            return_value=market_order_dict,
+        ) as load_mock:
+            arbitrages = market_arbitrage_utils.update_badge_arbitrages_with_latest_market_order_data(
+                badge_data,
+                arbitrage_data,
+                retrieve_market_orders_online=False,
+            )
+
+        assert set(arbitrages) == {"1-A Booster Pack"}
+        load_mock.assert_called_once_with(
+            badge_data={"1": badge_data["1"]},
+            retrieve_market_orders_online=False,
+            verbose=False,
+        )
+
+    @staticmethod
+    def test_get_filtered_badge_data() -> None:
+        badge_data = {
+            "1": {
+                "next_creation_time": None,
+                "sell_price": Decimal("1.00"),
+                "gem_price": Decimal("0.50"),
+                "listing_hash": "1-A Booster Pack",
+            },
+            "2": {
+                "next_creation_time": None,
+                "sell_price": Decimal("1.00"),
+                "gem_price": Decimal("0.90"),
+                "listing_hash": "2-B Booster Pack",
+            },
+        }
+
+        with mock.patch(
+            "src.market_arbitrage_utils.load_aggregated_badge_data",
+            return_value=badge_data,
+        ) as load_mock:
+            filtered = market_arbitrage_utils.get_filtered_badge_data(
+                retrieve_listings_from_scratch=False,
+            )
+
+            assert set(filtered) == {"1"}
+
+            filtered = market_arbitrage_utils.get_filtered_badge_data(
+                retrieve_listings_from_scratch=False,
+                check_ask_price=False,
+            )
+
+            assert set(filtered) == {"1", "2"}
+
+            filtered = market_arbitrage_utils.get_filtered_badge_data(
+                retrieve_listings_from_scratch=False,
+                check_ask_price=False,
+                quick_check_with_tracked_booster_packs=True,
+            )
+
+            assert filtered == {}
+
+        load_mock.assert_called_with(
+            retrieve_listings_from_scratch=False,
+            enforced_sack_of_gems_price=None,
+            minimum_allowed_sack_of_gems_price=None,
+            from_javascript=False,
+        )
+
+
+class TestMarketGambleUtilsDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_update_all_listings_for_foil_cards() -> None:
+        with mock.patch(
+            "src.market_gamble_utils.update_all_listings",
+        ) as update_mock:
+            market_gamble_utils.update_all_listings_for_foil_cards(start_index=5)
+
+        assert update_mock.call_count == 1
+        assert update_mock.call_args.kwargs["start_index"] == 5
+
+    @staticmethod
+    def test_update_all_listings_for_profile_backgrounds_and_emoticons() -> None:
+        with mock.patch(
+            "src.market_gamble_utils.update_all_listings",
+        ) as update_mock:
+            market_gamble_utils.update_all_listings_for_profile_backgrounds(
+                rarity="uncommon",
+            )
+            market_gamble_utils.update_all_listings_for_emoticons(rarity="rare")
+
+        assert update_mock.call_count == 2
+        assert update_mock.call_args_list[0].kwargs["rarity"] == "uncommon"
+        assert update_mock.call_args_list[1].kwargs["rarity"] == "rare"
+
+    @staticmethod
+    def test_update_all_listings_for_items_other_than_cards() -> None:
+        with (
+            mock.patch(
+                "src.market_gamble_utils.update_all_listings_for_profile_backgrounds",
+            ) as backgrounds_mock,
+            mock.patch(
+                "src.market_gamble_utils.update_all_listings_for_emoticons",
+            ) as emoticons_mock,
+        ):
+            market_gamble_utils.update_all_listings_for_items_other_than_cards(
+                rarity="common",
+            )
+
+        backgrounds_mock.assert_called_once_with(
+            tag_drop_rate_str=None,
+            rarity="common",
+        )
+        emoticons_mock.assert_called_once_with(
+            tag_drop_rate_str=None,
+            rarity="common",
+        )
+
+    @staticmethod
+    def test_get_listings() -> None:
+        all_listings = market_gamble_utils.get_listings(
+            utils.get_listing_output_file_name(),
+        )
+
+        assert all_listings
+
+        with mock.patch(
+            "src.market_gamble_utils.update_all_listings_for_items_other_than_cards",
+        ) as update_mock:
+            market_gamble_utils.get_listings(
+                utils.get_listing_output_file_name(),
+                retrieve_listings_from_scratch=True,
+            )
+
+        update_mock.assert_called_once_with(rarity="common")
+
+    @staticmethod
+    def test_filter_out_candidates_whose_ask_price_is_below_threshold() -> None:
+        all_listings = {"1-A Booster Pack": {"sell_price": 100}}
+        item_rarity_patterns = {"1": {"common": 2, "uncommon": 1, "rare": 0}}
+
+        filtered = market_gamble_utils.filter_out_candidates_whose_ask_price_is_below_threshold(
+            all_listings,
+            item_rarity_patterns,
+            gem_price_in_euros=Decimal("0.0004"),
+            drop_rate_estimates_for_common_rarity={},
+            verbose=False,
+        )
+
+        assert filtered == {}
+
+        filtered = market_gamble_utils.filter_out_candidates_whose_ask_price_is_below_threshold(
+            all_listings,
+            item_rarity_patterns,
+            price_threshold_in_cents=Decimal("0.50"),
+            gem_price_in_euros=Decimal("0.0004"),
+            drop_rate_estimates_for_common_rarity={},
+            verbose=False,
+        )
+
+        assert set(filtered) == {"1-A Booster Pack"}
+
+        filtered = market_gamble_utils.filter_out_candidates_whose_ask_price_is_below_threshold(
+            all_listings,
+            item_rarity_patterns,
+            gem_price_in_euros=Decimal("0.0004"),
+            drop_rate_estimates_for_common_rarity={(2, 1, 0): 0.5},
+            verbose=False,
+        )
+
+        assert filtered == {}
+
+        filtered = market_gamble_utils.filter_out_candidates_whose_ask_price_is_below_threshold(
+            all_listings,
+            item_rarity_patterns,
+            category_name="emoticons",
+            verbose=False,
+        )
+
+        assert isinstance(filtered, dict)
+
+    @staticmethod
+    def test_get_listings_with_other_rarity_tags() -> None:
+        all_listings_for_uncommon, all_listings_for_rare = (
+            market_gamble_utils.get_listings_with_other_rarity_tags(
+                look_for_profile_backgrounds=True,
+            )
+        )
+
+        assert all_listings_for_uncommon
+        assert all_listings_for_rare
+
+        all_listings_for_uncommon, all_listings_for_rare = (
+            market_gamble_utils.get_listings_with_other_rarity_tags(
+                look_for_profile_backgrounds=False,
+            )
+        )
+
+        assert all_listings_for_uncommon
+        assert all_listings_for_rare
+
+        with mock.patch(
+            "src.market_gamble_utils.update_all_listings_for_items_other_than_cards",
+        ) as update_mock:
+            market_gamble_utils.get_listings_with_other_rarity_tags(
+                look_for_profile_backgrounds=True,
+                retrieve_listings_with_another_rarity_tag_from_scratch=True,
+            )
+
+        assert update_mock.call_count == 2
+
+    @staticmethod
+    def test_get_market_orders() -> None:
+        filtered_badge_data = {
+            "1": {"listing_hash": "1-A Booster Pack"},
+            "2": {"listing_hash": "2-B Booster Pack"},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            market_order_file = str(Path(tmp_dir) / "market_orders.json")
+            json_utils.save_json(
+                {
+                    "1-A Booster Pack": {"bid": Decimal("0.5")},
+                    "3-C Booster Pack": {"bid": Decimal("0.7")},
+                },
+                market_order_file,
+            )
+
+            market_order_dict = market_gamble_utils.get_market_orders(
+                filtered_badge_data,
+                retrieve_market_orders_online=False,
+                focus_on_listing_hashes_never_seen_before=False,
+                listing_details_output_file_name="unused.json",
+                market_order_output_file_name=market_order_file,
+            )
+
+            assert set(market_order_dict) == {"1-A Booster Pack"}
+
+            with mock.patch(
+                "src.market_gamble_utils.download_market_order_data_batch",
+                return_value={
+                    "1-A Booster Pack": {"bid": Decimal("0.5")},
+                    "2-B Booster Pack": {"bid": Decimal("0.6")},
+                },
+            ) as download_mock:
+                market_order_dict = market_gamble_utils.get_market_orders(
+                    filtered_badge_data,
+                    retrieve_market_orders_online=True,
+                    focus_on_listing_hashes_never_seen_before=True,
+                    listing_details_output_file_name="unused.json",
+                    market_order_output_file_name=market_order_file,
+                )
+
+            assert set(market_order_dict) == {
+                "1-A Booster Pack",
+                "2-B Booster Pack",
+            }
+            download_mock.assert_called_once()
+            assert download_mock.call_args.args[0] == {
+                "2": {"listing_hash": "2-B Booster Pack"},
+            }
+
+
+class TestFreeGamesWithTradingCardsDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_get_user_data_url() -> None:
+        assert (
+            free_games_with_trading_cards.get_user_data_url()
+            == "https://store.steampowered.com/dynamicstore/userdata/"
+        )
+
+    @staticmethod
+    def test_download_user_data() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                free_games_with_trading_cards.get_user_data_url(),
+                json={"rgOwnedApps": [1, 2]},
+                status=200,
+            )
+
+            assert free_games_with_trading_cards.download_user_data() == {
+                "rgOwnedApps": [1, 2],
+            }
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                free_games_with_trading_cards.get_user_data_url(),
+                status=500,
+            )
+
+            assert free_games_with_trading_cards.download_user_data() is None
+
+    @staticmethod
+    def test_download_owned_apps() -> None:
+        with mock.patch(
+            "src.free_games_with_trading_cards.download_user_data",
+            return_value={"rgOwnedApps": [1, "2"]},
+        ):
+            assert free_games_with_trading_cards.download_owned_apps(
+                verbose=False,
+            ) == ["1", "2"]
+
+        with mock.patch(
+            "src.free_games_with_trading_cards.download_user_data",
+            return_value=None,
+        ):
+            assert (
+                free_games_with_trading_cards.download_owned_apps(verbose=False) == []
+            )
+
+    @staticmethod
+    def test_download_free_apps_price_method() -> None:
+        with mock.patch(
+            "src.free_games_with_trading_cards.steamspypi.load",
+            return_value={
+                "a": {"appid": 1, "initialprice": 0},
+                "b": {"appid": 2, "initialprice": 100},
+                "c": {"appid": 3, "initialprice": None},
+            },
+        ):
+            assert free_games_with_trading_cards.download_free_apps(
+                method="price",
+                verbose=False,
+            ) == {1}
+
+    @staticmethod
+    def test_download_free_apps_genre_and_tag_methods() -> None:
+        with mock.patch(
+            "src.free_games_with_trading_cards.steamspypi.download",
+            return_value={"10": {}, "20": {}},
+        ) as download_mock:
+            assert free_games_with_trading_cards.download_free_apps(
+                method="genre",
+                verbose=False,
+            ) == {"10", "20"}
+            assert free_games_with_trading_cards.download_free_apps(
+                method="tag",
+                verbose=False,
+            ) == {"10", "20"}
+
+        assert download_mock.call_args_list[0].args[0] == {
+            "request": "genre",
+            "genre": "Free to Play",
+        }
+        assert download_mock.call_args_list[1].args[0] == {
+            "request": "tag",
+            "tag": "Free to Play",
+        }
+
+    @staticmethod
+    def test_load_apps_with_trading_cards() -> None:
+        with mock.patch(
+            "src.free_games_with_trading_cards.load_all_listings",
+            return_value={"1-A Booster Pack": {}, "2-B Booster Pack": {}},
+        ):
+            assert free_games_with_trading_cards.load_apps_with_trading_cards(
+                verbose=False,
+            ) == ["1", "2"]
+
+    @staticmethod
+    def test_load_free_apps_with_trading_cards() -> None:
+        with (
+            mock.patch(
+                "src.free_games_with_trading_cards.download_free_apps",
+                side_effect=lambda method, **_kwargs: (
+                    {"1"} if method == "price" else {"2"}
+                ),
+            ) as download_mock,
+            mock.patch(
+                "src.free_games_with_trading_cards.load_apps_with_trading_cards",
+                return_value=["1", "2"],
+            ),
+        ):
+            free_apps = free_games_with_trading_cards.load_free_apps_with_trading_cards(
+                free_apps={"3"},
+                list_of_methods=["price", "genre"],
+                verbose=False,
+            )
+
+        assert free_apps == {"1", "2"}
+        assert download_mock.call_count == 2
+
+
+class TestMarketBuzzUtilsDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_print_packs_with_high_buzz() -> None:
+        market_order_dict = {
+            "1-A Booster Pack": {"bid": Decimal("0.50"), "bid_volume": 7},
+        }
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            market_buzz_utils.print_packs_with_high_buzz(
+                ["1-A Booster Pack"],
+                market_order_dict,
+                item_rarity_patterns_per_app_id={
+                    "1": {"common": 2, "uncommon": 1, "rare": 0},
+                },
+            )
+
+        output = buffer.getvalue()
+        assert "rarity pattern C/UC/R: 2/1/0 items" in output
+        assert "[[store](https://store.steampowered.com/app/1/)" in output
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            market_buzz_utils.print_packs_with_high_buzz(
+                ["1-A Booster Pack"],
+                market_order_dict,
+                item_rarity_patterns_per_app_id={},
+                category_name="emoticons",
+            )
+
+        output = buffer.getvalue()
+        assert "rarity pattern" not in output
+        assert "1-A Booster Pack" in output
+
+    @staticmethod
+    def test_fill_in_badge_data_with_data_from_steam_card_exchange() -> None:
+        all_listings = {
+            "1-A Booster Pack": {"sell_price": 100},
+            "2-B Booster Pack": {"sell_price": 50},
+        }
+
+        with (
+            mock.patch(
+                "src.market_buzz_utils.parse_data_from_steam_card_exchange",
+                return_value={"1": {"name": "A", "gem_amount": Decimal(2000)}},
+            ),
+            mock.patch(
+                "src.market_buzz_utils.get_gem_price",
+                return_value=Decimal("0.0004"),
+            ) as gem_price_mock,
+        ):
+            badge_data = (
+                market_buzz_utils.fill_in_badge_data_with_data_from_steam_card_exchange(
+                    all_listings,
+                )
+            )
+
+        assert badge_data["1"]["name"] == "A"
+        assert badge_data["1"]["gem_amount"] == Decimal(2000)
+        assert badge_data["1"]["gem_price"] == Decimal("0.8000")
+        assert badge_data["1"]["sell_price"] == Decimal("1.00")
+        assert badge_data["2"]["name"] is None
+        assert badge_data["2"]["gem_amount"] == 1200
+        assert (
+            gem_price_mock.call_args.kwargs["retrieve_gem_price_from_scratch"] is True
+        )
+
+        with (
+            mock.patch(
+                "src.market_buzz_utils.parse_data_from_steam_card_exchange",
+                return_value={},
+            ),
+            mock.patch(
+                "src.market_buzz_utils.get_gem_price",
+                return_value=Decimal("0.0004"),
+            ) as gem_price_mock,
+        ):
+            market_buzz_utils.fill_in_badge_data_with_data_from_steam_card_exchange(
+                all_listings,
+                enforced_sack_of_gems_price=Decimal("0.40"),
+                minimum_allowed_sack_of_gems_price=Decimal("0.50"),
+            )
+
+        assert (
+            gem_price_mock.call_args.kwargs["retrieve_gem_price_from_scratch"] is False
+        )
+
+
+class TestListPossibleLuresDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_get_app_ids_of_interest() -> None:
+        with mock.patch(
+            "src.list_possible_lures.load_next_creation_time_data",
+            return_value={"1": "t", "2": "t2"},
+        ):
+            assert list_possible_lures.get_app_ids_of_interest() == ["1", "2"]
+
+    @staticmethod
+    def test_get_sell_prices_without_fee() -> None:
+        all_listings = {
+            "1-A Booster Pack": {"sell_price": 100},
+            "2-B Booster Pack": {"sell_price": 50},
+            "3-C Booster Pack": {"sell_price": 70},
+        }
+
+        with mock.patch(
+            "src.list_possible_lures.load_all_listings",
+            return_value=all_listings,
+        ):
+            sell_prices = list_possible_lures.get_sell_prices_without_fee(["1", "2"])
+
+            assert set(sell_prices) == {"1", "2"}
+            assert sell_prices["1"] == transaction_fee.compute_sell_price_without_fee(
+                Decimal("1.00"),
+            )
+
+            sell_prices = list_possible_lures.get_sell_prices_without_fee(
+                ["1"],
+                price_offset_in_euros=Decimal("0.1"),
+            )
+
+            assert sell_prices["1"] == transaction_fee.compute_sell_price_without_fee(
+                Decimal("0.90"),
+            )
+
+
+class TestSackOfGemsDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_download_sack_of_gems_price() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "listing_sack_of_gems.json")
+
+            with (
+                mock.patch(
+                    "src.sack_of_gems.get_listing_details",
+                    return_value=({"753-Sack of Gems": {}}, HTTPStatus.OK),
+                ),
+                mock.patch(
+                    "src.sack_of_gems.download_market_order_data",
+                    return_value=(
+                        Decimal("0.2"),
+                        Decimal("0.4"),
+                        100,
+                        10,
+                        "etag",
+                    ),
+                ),
+            ):
+                price = sack_of_gems.download_sack_of_gems_price(
+                    file_name,
+                    verbose=False,
+                )
+
+            assert price == Decimal("0.4")
+
+            saved = json_utils.load_json(file_name)
+            assert saved["753-Sack of Gems"]["ask"] == Decimal("0.4")
+            assert saved["753-Sack of Gems"]["bid_volume"] == 100
+
+    @staticmethod
+    def test_download_sack_of_gems_price_http_error() -> None:
+        with (
+            mock.patch(
+                "src.sack_of_gems.get_listing_details",
+                return_value=({}, HTTPStatus.INTERNAL_SERVER_ERROR),
+            ),
+            pytest.raises(UnexpectedResponseError, match="Could not download"),
+        ):
+            sack_of_gems.download_sack_of_gems_price(verbose=False)
+
+    @staticmethod
+    def test_load_sack_of_gems_price_from_scratch() -> None:
+        with mock.patch(
+            "src.sack_of_gems.download_sack_of_gems_price",
+            return_value=Decimal("0.40"),
+        ) as download_mock:
+            price = sack_of_gems.load_sack_of_gems_price(
+                retrieve_gem_price_from_scratch=True,
+                verbose=False,
+            )
+
+        assert price == Decimal("0.40")
+        download_mock.assert_called_once()
+
+    @staticmethod
+    def test_load_sack_of_gems_price_missing_file_falls_back_to_download() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing_file = str(Path(tmp_dir) / "missing.json")
+
+            with mock.patch(
+                "src.sack_of_gems.download_sack_of_gems_price",
+                return_value=Decimal("0.40"),
+            ) as download_mock:
+                price = sack_of_gems.load_sack_of_gems_price(
+                    verbose=False,
+                    sack_of_gems_listing_file_name=missing_file,
+                )
+
+        assert price == Decimal("0.40")
+        download_mock.assert_called_once()
+
+    @staticmethod
+    def test_get_gem_price() -> None:
+        assert sack_of_gems.get_gem_price(
+            enforced_sack_of_gems_price=Decimal("0.40"),
+            verbose=False,
+        ) == Decimal("0.0004")
+
+        assert sack_of_gems.get_gem_price(
+            enforced_sack_of_gems_price=Decimal("0.40"),
+            minimum_allowed_sack_of_gems_price=Decimal("0.50"),
+            verbose=False,
+        ) == Decimal("0.0005")
+
+        assert sack_of_gems.get_gem_price(verbose=False) > 0
+
+    @staticmethod
+    def test_print_gem_price_reminder() -> None:
+        with mock.patch("src.sack_of_gems.get_gem_price") as gem_price_mock:
+            sack_of_gems.print_gem_price_reminder(
+                enforced_sack_of_gems_price=Decimal("0.40"),
+            )
+
+            assert (
+                gem_price_mock.call_args.kwargs["retrieve_gem_price_from_scratch"]
+                is False
+            )
+
+            sack_of_gems.print_gem_price_reminder()
+
+            assert (
+                gem_price_mock.call_args.kwargs["retrieve_gem_price_from_scratch"]
+                is True
+            )
+
+            sack_of_gems.print_gem_price_reminder(
+                retrieve_gem_price_from_scratch=True,
+            )
+
+            assert (
+                gem_price_mock.call_args.kwargs["retrieve_gem_price_from_scratch"]
+                is True
+            )
+
+    @staticmethod
+    def test_get_gem_amount_required_to_craft_badge() -> None:
+        assert sack_of_gems.get_gem_amount_required_to_craft_badge() == 2000
+
+    @staticmethod
+    def test_main() -> None:
+        with mock.patch(
+            "src.sack_of_gems.load_sack_of_gems_price",
+            return_value=Decimal("0.40"),
+        ):
+            assert sack_of_gems.main() is True
+
+
+class TestMarketUtilsDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_determine_whether_listing_hash_is_dubious() -> None:
+        assert market_utils.determine_whether_listing_hash_is_dubious(
+            "362680-Fran Bow #Economy_TradingCards_ItemType_BoosterPack",
+        )
+        assert not market_utils.determine_whether_listing_hash_is_dubious(
+            "290970-1849 Booster Pack",
+        )
+
+    @staticmethod
+    def test_filter_out_dubious_listing_hashes() -> None:
+        all_listings: dict[str, dict] = {
+            "290970-1849 Booster Pack": {},
+            "362680-Fran Bow #Economy_TradingCards_ItemType_BoosterPack": {},
+        }
+
+        filtered = market_utils.filter_out_dubious_listing_hashes(
+            all_listings,
+            verbose=False,
+        )
+
+        assert set(filtered) == {"290970-1849 Booster Pack"}
+
+        market_utils.filter_out_dubious_listing_hashes(all_listings, verbose=True)
+
+    @staticmethod
+    def test_match_badges_with_listing_hashes() -> None:
+        badge_creation_details = {
+            "1": {"name": "A"},
+            "2": {"name": "B"},
+            "3": {"name": "C"},
+        }
+        all_listings: dict[str, dict] = {"1-A Booster Pack": {}, "X-B Booster Pack": {}}
+
+        matches = market_utils.match_badges_with_listing_hashes(
+            badge_creation_details,
+            all_listings,
+            verbose=True,
+        )
+
+        assert matches == {
+            "1": "1-A Booster Pack",
+            "2": "X-B Booster Pack",
+            "3": None,
+        }
+
+    @staticmethod
+    def test_aggregate_badge_data() -> None:
+        badge_creation_details = {
+            "1": {"name": "A", "gem_value": 100},
+            "2": {"name": "B", "gem_value": 200, "next_creation_time": "t"},
+            "3": {"name": "C", "gem_value": 300},
+        }
+        badge_matches = {
+            "1": "1-A Booster Pack",
+            "2": "2-B Booster Pack",
+            "3": None,
+        }
+        all_listings = {
+            "1-A Booster Pack": {"sell_price": 100},
+            "2-B Booster Pack": {"sell_price": 50},
+        }
+
+        aggregated = market_utils.aggregate_badge_data(
+            badge_creation_details,
+            badge_matches,
+            all_listings=all_listings,
+            enforced_sack_of_gems_price=Decimal("0.40"),
+        )
+
+        assert set(aggregated) == {"1", "2"}
+        assert aggregated["1"]["gem_price"] == Decimal("0.0400")
+        assert aggregated["1"]["sell_price"] == Decimal("1.00")
+        assert aggregated["1"]["next_creation_time"] is None
+        assert aggregated["2"]["next_creation_time"] == "t"
+
+        aggregated = market_utils.aggregate_badge_data(
+            badge_creation_details,
+            badge_matches,
+            all_listings=all_listings,
+            enforced_sack_of_gems_price=Decimal("0.40"),
+            minimum_allowed_sack_of_gems_price=Decimal("0.50"),
+        )
+
+        assert aggregated["1"]["gem_price"] == Decimal("0.0500")
+
+        with pytest.raises(ValueError, match="non-positive"):
+            market_utils.aggregate_badge_data(
+                badge_creation_details,
+                badge_matches,
+                all_listings=all_listings,
+                enforced_sack_of_gems_price=Decimal(0),
+            )
+
+    @staticmethod
+    def test_load_aggregated_badge_data() -> None:
+        aggregated = market_utils.load_aggregated_badge_data(
+            enforced_sack_of_gems_price=Decimal("0.40"),
+        )
+
+        assert aggregated
+
+        with mock.patch("src.market_utils.update_all_listings") as update_mock:
+            market_utils.load_aggregated_badge_data(
+                retrieve_listings_from_scratch=True,
+                enforced_sack_of_gems_price=Decimal("0.40"),
+            )
+
+        update_mock.assert_called_once_with()
+
+    @staticmethod
+    def test_populate_random_samples_of_badge_data() -> None:
+        badge_data = {
+            "1": {"listing_hash": "1-A Booster Pack"},
+            "2": {"listing_hash": "2-B Booster Pack"},
+        }
+
+        with mock.patch(
+            "src.market_utils.get_item_nameid_batch",
+        ) as batch_mock:
+            assert market_utils.populate_random_samples_of_badge_data(
+                badge_data,
+                num_samples=1,
+            )
+
+            assert len(batch_mock.call_args.args[0]) == 1
+
+            assert market_utils.populate_random_samples_of_badge_data(
+                badge_data,
+                num_samples=50,
+            )
+
+            assert len(batch_mock.call_args.args[0]) == 2
+
+    @staticmethod
+    def test_main() -> None:
+        with (
+            mock.patch(
+                "src.market_utils.load_aggregated_badge_data",
+                return_value={},
+            ),
+            mock.patch(
+                "src.market_utils.populate_random_samples_of_badge_data",
+            ) as populate_mock,
+            mock.patch("src.market_utils.get_item_nameid_batch") as batch_mock,
+            mock.patch("src.market_utils.load_all_listings", return_value={}),
+        ):
+            assert market_utils.main(populate_all_item_name_ids=False) is True
+            populate_mock.assert_called_once()
+
+            assert market_utils.main(populate_all_item_name_ids=True) is True
+            batch_mock.assert_called_once()
+
+
+class TestMarketListingDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_get_steam_market_listing_url() -> None:
+        assert (
+            market_listing.get_steam_market_listing_url()
+            == "https://steamcommunity.com/market/listings/753/511540-MoonQuest Booster Pack/render/"
+        )
+        assert (
+            market_listing.get_steam_market_listing_url(
+                listing_hash="1-A (Foil) Booster Pack",
+                render_as_json=False,
+                replace_spaces=True,
+                replace_parenthesis=True,
+            )
+            == "https://steamcommunity.com/market/listings/753/1-A%20%28Foil%29%20Booster%20Pack/"
+        )
+        assert market_listing.get_listing_parameters() == {"currency": "3"}
+
+    @staticmethod
+    def test_fix_app_name_for_url_query() -> None:
+        assert market_listing.fix_app_name_for_url_query("A%B:C") == "A%25B%3AC"
+
+    @staticmethod
+    def test_parse_item_type_no_from_script_missing_markers() -> None:
+        assert market_listing.parse_item_type_no_from_script("no markers") is None
+
+    @staticmethod
+    def test_parse_item_type_no_from_script_invalid_assets() -> None:
+        script = "var g_rgAssets = {invalid ; var g_rgListingInfo = {}"
+
+        assert market_listing.parse_item_type_no_from_script(script) is None
+
+    @staticmethod
+    def test_parse_item_type_no_from_script_multiple_app_ids() -> None:
+        assets: dict[str, dict] = {
+            "753": {"6": {"123": {"owner_actions": []}}},
+            "440": {"6": {"124": {"owner_actions": []}}},
+        }
+        script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
+
+        with pytest.raises(UnexpectedResponseError, match="single appID"):
+            market_listing.parse_item_type_no_from_script(script)
+
+    @staticmethod
+    def test_parse_item_type_no_from_script_multiple_asset_ids() -> None:
+        link_123 = "javascript:GetGooValue( '6', '123', 753, 3, 1 )"
+        link_124 = "javascript:GetGooValue( '6', '124', 753, 4, 1 )"
+        assets: dict[str, dict] = {
+            "753": {
+                "6": {
+                    "123": {
+                        "owner_actions": [
+                            {"name": "Turn into Gems...", "link": link_123},
+                        ],
+                    },
+                    "124": {
+                        "owner_actions": [
+                            {"name": "Turn into Gems...", "link": link_124},
+                        ],
+                    },
+                },
+            },
+        }
+        script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
+
+        with pytest.raises(UnexpectedResponseError, match="Conflicting owner actions"):
+            market_listing.parse_item_type_no_from_script(script)
+
+        assets["753"]["6"]["124"]["owner_actions"][0]["link"] = link_123
+        script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
+
+        assert market_listing.parse_item_type_no_from_script(script) == 3
+
+    @staticmethod
+    def test_parse_item_type_no_from_script_multiple_javascript_links() -> None:
+        assets: dict[str, dict] = {
+            "753": {
+                "6": {
+                    "123": {
+                        "owner_actions": [
+                            {
+                                "name": "Turn into Gems...",
+                                "link": "javascript:GetGooValue( '6', '123', 753, 3, 1 )",
+                            },
+                            {
+                                "name": "Turn into Gems...",
+                                "link": "javascript:GetGooValue( '6', '123', 753, 4, 1 )",
+                            },
+                        ],
+                    },
+                },
+            },
+        }
+        script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
+
+        with pytest.raises(UnexpectedResponseError, match="single javascript link"):
+            market_listing.parse_item_type_no_from_script(script)
+
+    @staticmethod
+    def test_parse_item_type_no_from_script_without_javascript_link() -> None:
+        assets: dict[str, dict] = {
+            "753": {
+                "6": {
+                    "123": {
+                        "owner_actions": [
+                            {
+                                "name": "Turn into Gems...",
+                                "link": "https://example.com",
+                            },
+                        ],
+                    },
+                },
+            },
+        }
+        script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
+
+        assert market_listing.parse_item_type_no_from_script(script) is None
+
+    @staticmethod
+    def test_parse_marketability_from_script() -> None:
+        assert market_listing.parse_marketability_from_script('"marketable":1') is True
+        assert market_listing.parse_marketability_from_script('"marketable":0') is False
+        assert market_listing.parse_marketability_from_script("nothing") is None
+
+    @staticmethod
+    def test_parse_item_name_id_from_script() -> None:
+        assert (
+            market_listing.parse_item_name_id_from_script(
+                "Market_LoadOrderSpread( 123456789 );",
+            )
+            == 123456789
+        )
+        assert market_listing.parse_item_name_id_from_script("no parens") is None
+
+    @staticmethod
+    def test_parse_item_type_from_goo_link() -> None:
+        assert (
+            market_listing.parse_item_type_from_goo_link(
+                "javascript:GetGooValue( '6', '123', 753, 3, 1 )",
+            )
+            == 3
+        )
+        assert (
+            market_listing.parse_item_type_from_goo_link("javascript:foo( '6' )")
+            is None
+        )
+        assert market_listing.parse_item_type_from_goo_link("a,b,c,xyz") is None
+
+    @staticmethod
+    def test_parse_item_name_id_from_ssr_invalid_values() -> None:
+        ssr_data = {
+            "queries": [
+                {
+                    "state": {
+                        "data": {
+                            "item_nameid": "abc",
+                            "marketable": "xyz",
+                            "assets": {},
+                        },
+                    },
+                },
+            ],
+        }
+        html_doc = (
+            "<html><body><script>window.SSR.renderContext = "
+            + json.dumps({"queryData": json.dumps(ssr_data)})
+            + ";</script></body></html>"
+        )
+
+        assert market_listing.parse_item_name_id_from_ssr(html_doc) == (
+            None,
+            None,
+            None,
+        )
+        assert market_listing.parse_item_name_id_from_ssr("<html></html>") == (
+            None,
+            None,
+            None,
+        )
+
+    @staticmethod
+    def test_parse_item_name_id_empty_html() -> None:
+        assert market_listing.parse_item_name_id("<html></html>") == (None, None, None)
+
+    @staticmethod
+    def test_get_listing_details_http_error() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                re.compile(r"https://steamcommunity\.com/market/listings/\d+/.*"),
+                status=404,
+            )
+
+            listing_details, status_code = market_listing.get_listing_details(
+                "1-A Booster Pack",
+                cookie={},
+            )
+
+        assert listing_details == {}
+        assert status_code == 404
+
+    @staticmethod
+    def test_get_listing_details_missing_values() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                re.compile(r"https://steamcommunity\.com/market/listings/\d+/.*"),
+                body="<html><body><script>var x = 1;</script></body></html>",
+                status=200,
+            )
+
+            listing_details, status_code = market_listing.get_listing_details(
+                "1-A Booster Pack",
+                cookie={},
+            )
+
+        assert status_code == 200
+        assert listing_details["1-A Booster Pack"] == {
+            "item_nameid": None,
+            "is_marketable": None,
+            "item_type_no": None,
+        }
+
+    @staticmethod
+    def test_get_listing_details_batch_status_error() -> None:
+        with mock.patch(
+            "src.market_listing.get_listing_details",
+            side_effect=[({"1-A": {"item_nameid": 1}}, 200), ({}, 500)],
+        ):
+            all_details = market_listing.get_listing_details_batch(
+                ["1-A", "2-B"],
+                save_to_disk=False,
+            )
+
+        assert all_details == {"1-A": {"item_nameid": 1}}
+
+    @staticmethod
+    def test_get_listing_details_batch_rate_limit() -> None:
+        with (
+            mock.patch(
+                "src.market_listing.get_listing_details",
+                return_value=({"1-A": {"item_nameid": 1}}, 200),
+            ),
+            mock.patch(
+                "src.market_listing.get_rate_limits",
+                return_value={"max_num_queries": 1, "cooldown": 0},
+            ),
+        ):
+            all_details = market_listing.get_listing_details_batch(
+                ["1-A", "2-B"],
+                save_to_disk=False,
+            )
+
+        assert set(all_details) == {"1-A"}
+
+    @staticmethod
+    def test_update_all_listing_details() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "listing_details.json")
+
+            with mock.patch(
+                "src.market_listing.get_listing_details",
+                return_value=({"1-A": {"item_nameid": 1}}, 200),
+            ):
+                all_details = market_listing.update_all_listing_details(
+                    listing_hashes=["1-A"],
+                    listing_details_output_file_name=file_name,
+                )
+
+                assert all_details == {"1-A": {"item_nameid": 1}}
+                assert Path(file_name).exists()
+
+                all_details = market_listing.update_all_listing_details(
+                    listing_hashes=["1-A"],
+                    listing_details_output_file_name=file_name,
+                )
+
+                assert all_details == {"1-A": {"item_nameid": 1}}
+
+            with (
+                mock.patch(
+                    "src.market_listing.load_all_listings",
+                    return_value={"1-A": {}},
+                ),
+                mock.patch(
+                    "src.market_listing.get_listing_details",
+                    return_value=({"1-A": {"item_nameid": 1}}, 200),
+                ),
+            ):
+                all_details = market_listing.update_all_listing_details(
+                    listing_details_output_file_name=file_name,
+                )
+
+            assert all_details == {"1-A": {"item_nameid": 1}}
+
+    @staticmethod
+    def test_load_all_listing_details() -> None:
+        assert market_listing.load_all_listing_details()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "listing_details.json")
+            json_utils.save_json({"1-A": {"item_nameid": 1}}, file_name)
+
+            assert market_listing.load_all_listing_details(file_name) == {
+                "1-A": {"item_nameid": 1},
+            }
+
+    @staticmethod
+    def test_get_item_nameid() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "listing_details.json")
+            json_utils.save_json({"1-A": {"item_nameid": 123}}, file_name)
+
+            assert market_listing.get_item_nameid("1-A", file_name) == 123
+
+            with mock.patch(
+                "src.market_listing.update_all_listing_details",
+                return_value={"2-B": {"item_nameid": 456}},
+            ) as update_mock:
+                assert market_listing.get_item_nameid("2-B", file_name) == 456
+
+                update_mock.assert_called_once()
+
+            missing_file = str(Path(tmp_dir) / "missing.json")
+
+            with mock.patch(
+                "src.market_listing.update_all_listing_details",
+                return_value={"3-C": {"item_nameid": 789}},
+            ):
+                assert market_listing.get_item_nameid("3-C", missing_file) == 789
+
+    @staticmethod
+    def test_get_item_nameid_batch() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "listing_details.json")
+            json_utils.save_json(
+                {"1-A": {"item_nameid": 1, "is_marketable": True}},
+                file_name,
+            )
+
+            with mock.patch(
+                "src.market_listing.update_all_listing_details",
+                return_value={
+                    "2-B": {"item_nameid": 2, "is_marketable": True},
+                    "3-C": {"item_nameid": 3, "is_marketable": False},
+                },
+            ) as update_mock:
+                item_nameids = market_listing.get_item_nameid_batch(
+                    ["1-A", "2-B"],
+                    listing_details_output_file_name=file_name,
+                    listing_hashes_to_forcefully_process=["3-C"],
+                )
+
+            assert item_nameids == {
+                "1-A": {"item_nameid": 1, "is_marketable": True},
+                "2-B": {"item_nameid": 2, "is_marketable": True},
+                "3-C": {"item_nameid": 3, "is_marketable": False},
+            }
+            update_mock.assert_called_once()
+
+            missing_file = str(Path(tmp_dir) / "missing.json")
+
+            with mock.patch(
+                "src.market_listing.update_all_listing_details",
+                return_value={"1-A": {"item_nameid": 1, "is_marketable": True}},
+            ):
+                item_nameids = market_listing.get_item_nameid_batch(
+                    ["1-A"],
+                    listing_details_output_file_name=missing_file,
+                )
+
+            assert item_nameids == {
+                "1-A": {"item_nameid": 1, "is_marketable": True},
+            }
+
+    @staticmethod
+    def test_update_marketability_status() -> None:
+        with mock.patch(
+            "src.market_listing.get_item_nameid_batch",
+            return_value={"1-A": {}},
+        ) as batch_mock:
+            assert market_listing.update_marketability_status(["1-A"]) == {"1-A": {}}
+
+        batch_mock.assert_called_once_with(
+            listing_hashes=[],
+            listing_hashes_to_forcefully_process=["1-A"],
+        )
+
+
+class TestMarketOrderDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_parse_market_order_data_variants() -> None:
+        assert market_order.parse_market_order_data({"data": "not a dict"}) == (
+            Decimal(-1),
+            Decimal(-1),
+            -1,
+            -1,
+        )
+
+        bid, ask, bid_volume, ask_volume = market_order.parse_market_order_data(
+            {"data": {"data": {"amtMaxBuyOrder": 20}}},
+        )
+
+        assert (bid, ask, bid_volume, ask_volume) == (
+            Decimal("0.2"),
+            Decimal(-1),
+            -1,
+            -1,
+        )
+
+        bid, ask, bid_volume, ask_volume = market_order.parse_market_order_data(
+            {
+                "amtMaxBuyOrder": 20.5,
+                "amtMinSellOrder": 25,
+                "rgCompactBuyOrders": [20, 100],
+                "rgCompactSellOrders": [25, 10],
+            },
+        )
+
+        assert (bid, ask, bid_volume, ask_volume) == (
+            Decimal("0.205"),
+            Decimal("0.25"),
+            100,
+            10,
+        )
+
+    @staticmethod
+    def test_download_market_order_data_timeouts() -> None:
+        for exception in (ReadTimeout(), ConnectionError()):
+            with responses.RequestsMock(
+                assert_all_requests_are_fired=False,
+            ) as local_mock:
+                local_mock.add(
+                    responses.GET,
+                    market_order.get_steam_market_order_url(),
+                    body=exception,
+                )
+
+                result = market_order.download_market_order_data("1-A Booster Pack")
+
+            assert result == (Decimal(-1), Decimal(-1), -1, -1, None)
+
+    @staticmethod
+    def test_download_market_order_data_invalid_json() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                market_order.get_steam_market_order_url(),
+                body="not json",
+                status=200,
+            )
+
+            result = market_order.download_market_order_data(
+                "1-A Booster Pack",
+                previous_market_order_data={"etag": "previous-etag"},
+                verbose=True,
+            )
+
+        assert result == (Decimal(-1), Decimal(-1), -1, -1, "previous-etag")
+
+    @staticmethod
+    def test_download_market_order_data_rate_limit() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                market_order.get_steam_market_order_url(),
+                status=429,
+            )
+
+            with pytest.raises(RateLimitError, match="Rate-limited by Steam"):
+                market_order.download_market_order_data("1-A Booster Pack")
+
+    @staticmethod
+    def test_download_market_order_data_verbose() -> None:
+        bid, ask, bid_volume, ask_volume, _etag = (
+            market_order.download_market_order_data(
+                "290970-1849 Booster Pack",
+                verbose=True,
+            )
+        )
+
+        assert (bid, ask, bid_volume, ask_volume) == (
+            Decimal("0.2"),
+            Decimal("0.25"),
+            100,
+            10,
+        )
+
+    @staticmethod
+    def test_is_dummy_market_order_data() -> None:
+        assert market_order.is_dummy_market_order_data(
+            {
+                "bid": Decimal(-1),
+                "ask": Decimal(-1),
+                "bid_volume": -1,
+                "ask_volume": -1,
+            },
+        )
+        assert not market_order.is_dummy_market_order_data(
+            {
+                "bid": Decimal("0.2"),
+                "ask": Decimal(-1),
+                "bid_volume": -1,
+                "ask_volume": -1,
+            },
+        )
+
+    @staticmethod
+    def test_has_a_recent_timestamp() -> None:
+        assert market_order.has_a_recent_timestamp({"update_timestamp": 100}, 50)
+        assert not market_order.has_a_recent_timestamp({"update_timestamp": 100}, 150)
+
+    @staticmethod
+    def test_download_market_order_data_batch() -> None:
+        badge_data = {"1": {"listing_hash": "1-A Booster Pack"}}
+        download_result = (Decimal("0.2"), Decimal("0.3"), 1, 2, "etag")
+
+        with (
+            mock.patch(
+                "src.market_order.get_item_nameid_batch",
+                return_value={"1-A Booster Pack": {"is_marketable": True}},
+            ),
+            mock.patch(
+                "src.market_order.force_update_sessionid",
+                side_effect=lambda cookie: cookie,
+            ),
+            mock.patch(
+                "src.market_order.download_market_order_data",
+                return_value=download_result,
+            ) as download_mock,
+        ):
+            market_order_dict = market_order.download_market_order_data_batch(
+                badge_data,
+                save_to_disk=False,
+            )
+
+            assert market_order_dict["1-A Booster Pack"]["bid"] == Decimal("0.2")
+            assert market_order_dict["1-A Booster Pack"]["is_marketable"] is True
+            assert "update_timestamp" in market_order_dict["1-A Booster Pack"]
+
+            recent_dict = {
+                "1-A Booster Pack": {
+                    "bid": Decimal("0.2"),
+                    "ask": Decimal("0.3"),
+                    "bid_volume": 1,
+                    "ask_volume": 2,
+                    "update_timestamp": creation_time_utils.to_timestamp(
+                        creation_time_utils.get_current_time(),
+                    ),
+                },
+            }
+
+            download_mock.reset_mock()
+
+            result = market_order.download_market_order_data_batch(
+                badge_data,
+                market_order_dict=recent_dict,
+                save_to_disk=False,
+                verbose=True,
+            )
+
+            download_mock.assert_not_called()
+            assert result == recent_dict
+
+            dummy_dict = {
+                "1-A Booster Pack": {
+                    "bid": Decimal(-1),
+                    "ask": Decimal(-1),
+                    "bid_volume": -1,
+                    "ask_volume": -1,
+                    "update_timestamp": creation_time_utils.to_timestamp(
+                        creation_time_utils.get_current_time(),
+                    ),
+                },
+            }
+
+            market_order.download_market_order_data_batch(
+                badge_data,
+                market_order_dict=dummy_dict,
+                save_to_disk=False,
+                allow_to_skip_dummy_data=True,
+            )
+
+            download_mock.assert_not_called()
+
+            market_order.download_market_order_data_batch(
+                badge_data,
+                market_order_dict=dummy_dict,
+                save_to_disk=False,
+                allow_to_skip_dummy_data=False,
+            )
+
+            download_mock.assert_called_once()
+
+    @staticmethod
+    def test_download_market_order_data_batch_rate_limit() -> None:
+        badge_data = {"1": {"listing_hash": "1-A Booster Pack"}}
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "market_orders.json")
+
+            with (
+                mock.patch(
+                    "src.market_order.get_item_nameid_batch",
+                    return_value={"1-A Booster Pack": {"is_marketable": True}},
+                ),
+                mock.patch(
+                    "src.market_order.force_update_sessionid",
+                    side_effect=lambda cookie: cookie,
+                ),
+                mock.patch(
+                    "src.market_order.download_market_order_data",
+                    return_value=(Decimal("0.2"), Decimal("0.3"), 1, 2, "etag"),
+                ),
+                mock.patch(
+                    "src.market_order.get_rate_limits",
+                    return_value={"max_num_queries": 0, "cooldown": 0},
+                ),
+            ):
+                market_order_dict = market_order.download_market_order_data_batch(
+                    badge_data,
+                    save_to_disk=True,
+                    market_order_output_file_name=file_name,
+                )
+
+            assert Path(file_name).exists()
+            assert "1-A Booster Pack" in market_order_dict
+
+    @staticmethod
+    def test_load_market_order_data() -> None:
+        badge_data = {"1": {"listing_hash": "1-A Booster Pack"}}
+
+        with (
+            mock.patch(
+                "src.market_order.load_market_order_data_from_disk",
+                return_value={"1-A Booster Pack": {"bid": Decimal("0.2")}},
+            ),
+        ):
+            assert market_order.load_market_order_data(
+                badge_data,
+                retrieve_market_orders_online=False,
+            ) == {"1-A Booster Pack": {"bid": Decimal("0.2")}}
+
+            assert market_order.load_market_order_data(
+                badge_data,
+                retrieve_market_orders_online=False,
+                trim_output=True,
+            ) == {"1-A Booster Pack": {"bid": Decimal("0.2")}}
+
+        with (
+            mock.patch(
+                "src.market_order.load_market_order_data_from_disk",
+                return_value={},
+            ),
+        ):
+            assert (
+                market_order.load_market_order_data(
+                    badge_data,
+                    retrieve_market_orders_online=False,
+                    trim_output=True,
+                )
+                == {}
+            )
+
+        with (
+            mock.patch(
+                "src.market_order.load_market_order_data_from_disk",
+                return_value={},
+            ),
+            mock.patch(
+                "src.market_order.download_market_order_data_batch",
+                return_value={},
+            ),
+            pytest.raises(MissingDataError, match="Market order data is missing"),
+        ):
+            market_order.load_market_order_data(
+                badge_data,
+                retrieve_market_orders_online=True,
+                trim_output=True,
+            )
+
+
+class TestMarketSearchDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_parse_search_results_from_html_without_query_data() -> None:
+        assert market_search.parse_search_results_from_html("<html></html>") == (
+            None,
+            [],
+        )
+
+    @staticmethod
+    def test_parse_search_results_from_html_invalid_total_count() -> None:
+        ssr_data = {
+            "queries": [
+                {
+                    "state": {
+                        "data": {"total_count": "abc", "results": []},
+                    },
+                },
+            ],
+        }
+        html_doc = (
+            "<html><body><script>window.SSR.renderContext = "
+            + json.dumps({"queryData": json.dumps(ssr_data)})
+            + ";</script></body></html>"
+        )
+
+        assert market_search.parse_search_results_from_html(html_doc) == (None, [])
+
+    @staticmethod
+    def test_parse_price_text_to_cents_without_digits() -> None:
+        assert market_search.parse_price_text_to_cents("abc") == -1
+        assert market_search.parse_price_text_to_cents("1\u202f000,00€") == 100000
+
+    @staticmethod
+    def test_parse_market_action_search_results_invalid_payload() -> None:
+        assert market_search.parse_market_action_search_results({"data": "x"}) == {
+            "total_count": None,
+            "results": [],
+        }
+
+        result = market_search.parse_market_action_search_results(
+            {"data": {"results": [{"cSellOrders": 1}]}},
+        )
+
+        assert result["results"] == []
+
+    @staticmethod
+    def test_get_search_parameters_cardborder() -> None:
+        params = market_search.get_search_parameters()
+        assert "category_753_cardborder[]" not in params
+
+        params = market_search.get_search_parameters(
+            tag_item_class_no=market_search.get_tag_item_class_no_for_trading_cards(),
+            is_foil_trading_card=True,
+        )
+        assert params["category_753_cardborder[]"] == "tag_cardborder_1"
+
+        params = market_search.get_search_parameters(
+            tag_item_class_no=market_search.get_tag_item_class_no_for_trading_cards(),
+            is_foil_trading_card=False,
+        )
+        assert params["category_753_cardborder[]"] == "tag_cardborder_0"
+
+    @staticmethod
+    def test_get_market_action_search_parameters_cardborder() -> None:
+        params = market_search.get_market_action_search_parameters()
+        assert "753_cardborder" not in json.loads(params["qp"])[0]["filters"]
+
+        params = market_search.get_market_action_search_parameters(
+            tag_item_class_no=market_search.get_tag_item_class_no_for_trading_cards(),
+        )
+        filters = json.loads(params["qp"])[0]["filters"]
+        assert filters["753_cardborder"] == ["tag_cardborder_1"]
+
+    @staticmethod
+    def test_get_tag_item_class_nos() -> None:
+        assert market_search.get_tag_item_class_no_for_trading_cards() == 2
+        assert market_search.get_tag_item_class_no_for_profile_backgrounds() == 3
+        assert market_search.get_tag_item_class_no_for_emoticons() == 4
+        assert market_search.get_tag_item_class_no_for_booster_packs() == 5
+
+    @staticmethod
+    def test_parse_json_response() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/invalid-json",
+                body="not json",
+                status=200,
+            )
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/json-list",
+                json=[1, 2],
+                status=200,
+            )
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/json-dict",
+                json={"a": 1},
+                status=200,
+            )
+
+            assert (
+                market_search.parse_json_response(
+                    requests.get("https://steamcommunity.com/invalid-json", timeout=5),
+                )
+                is None
+            )
+            assert (
+                market_search.parse_json_response(
+                    requests.get("https://steamcommunity.com/json-list", timeout=5),
+                )
+                is None
+            )
+            assert market_search.parse_json_response(
+                requests.get("https://steamcommunity.com/json-dict", timeout=5),
+            ) == {"a": 1}
+
+    @staticmethod
+    def test_parse_actions_response() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/actions-invalid",
+                body="not json",
+                status=200,
+            )
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/actions-valid",
+                json=MOCK_ACTIONS_SEARCH_DATA,
+                status=200,
+            )
+
+            assert (
+                market_search.parse_actions_response(
+                    requests.get(
+                        "https://steamcommunity.com/actions-invalid", timeout=5
+                    ),
+                )
+                is None
+            )
+
+            parsed = market_search.parse_actions_response(
+                requests.get("https://steamcommunity.com/actions-valid", timeout=5),
+            )
+
+        assert parsed is not None
+        assert parsed["total_count"] == 1
+
+    @staticmethod
+    def test_parse_ssr_response() -> None:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/search-page",
+                body=MOCK_SEARCH_PAGE_HTML,
+                status=200,
+            )
+
+            parsed = market_search.parse_ssr_response(
+                requests.get("https://steamcommunity.com/search-page", timeout=5),
+            )
+
+        assert parsed == {
+            "total_count": 1,
+            "results": [
+                {
+                    "hash_name": "290970-1849 Booster Pack",
+                    "sell_listings": 1,
+                    "sell_price": 98,
+                    "sell_price_text": "0,98€",
+                },
+            ],
+        }
+
+    @staticmethod
+    def test_fetch_search_route() -> None:
+        cookie = {"sessionid": "abc"}
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as local_mock:
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/route-connection-error",
+                body=ConnectionError(),
+            )
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/route-error",
+                status=500,
+            )
+            local_mock.add(
+                responses.GET,
+                "https://steamcommunity.com/route-ok",
+                json={"a": 1},
+                status=200,
+            )
+
+            result, _cookie, status_code = market_search.fetch_search_route(
+                "https://steamcommunity.com/route-connection-error",
+                {},
+                cookie=cookie,
+                parse_response=market_search.parse_json_response,
+            )
+
+            assert (result, status_code) == (None, None)
+
+            result, _cookie, status_code = market_search.fetch_search_route(
+                "https://steamcommunity.com/route-error",
+                {},
+                cookie=cookie,
+                parse_response=market_search.parse_json_response,
+            )
+
+            assert (result, status_code) == (None, 500)
+
+            result, _cookie, status_code = market_search.fetch_search_route(
+                "https://steamcommunity.com/route-ok",
+                {},
+                cookie=cookie,
+                parse_response=market_search.parse_json_response,
+            )
+
+            assert (result, status_code) == ({"a": 1}, 200)
+
+
+class TestCreationTimeUtilsDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_fill_in_badges_with_next_creation_times_loaded_from_disk() -> None:
+        with mock.patch(
+            "src.creation_time_utils.load_next_creation_time_data",
+            return_value={"1": "new_time"},
+        ):
+            badge_data = {
+                "1": {"name": "A", "next_creation_time": None},
+                "2": {"name": "B", "next_creation_time": None},
+            }
+
+            filled = creation_time_utils.fill_in_badges_with_next_creation_times_loaded_from_disk(
+                badge_data,
+            )
+
+            assert filled["1"]["next_creation_time"] == "new_time"
+            assert filled["2"]["next_creation_time"] is None
+
+            filled = creation_time_utils.fill_in_badges_with_next_creation_times_loaded_from_disk(
+                {"1": {"name": "A", "next_creation_time": "old_time"}},
+            )
+
+            assert filled["1"]["next_creation_time"] == "new_time"
+
+    @staticmethod
+    def test_get_time_struct_from_str_leap_year() -> None:
+        with mock.patch(
+            "src.creation_time_utils.get_current_time",
+            return_value=datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC),
+        ):
+            time_struct = creation_time_utils.get_time_struct_from_str(
+                "29 Feb @ 12:00pm",
+            )
+
+        assert (time_struct.year, time_struct.month, time_struct.day) == (2024, 2, 29)
+
+        with (
+            mock.patch(
+                "src.creation_time_utils.get_current_time",
+                return_value=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+            ),
+            pytest.raises(ValueError, match="day is out of range"),
+        ):
+            creation_time_utils.get_time_struct_from_str("29 Feb @ 12:00pm")
+
+    @staticmethod
+    def test_determine_whether_a_booster_pack_can_be_crafted_last_year() -> None:
+        current_time = datetime.datetime(2026, 6, 1, 12, 0, tzinfo=datetime.UTC)
+
+        assert (
+            creation_time_utils.determine_whether_a_booster_pack_can_be_crafted(
+                {"next_creation_time": "14 Sep @ 10:48pm"},
+                current_time,
+            )
+            is True
+        )
+
+    @staticmethod
+    def test_get_formatted_time_and_timestamp() -> None:
+        date = datetime.datetime(2026, 9, 14, 22, 48, tzinfo=datetime.UTC)
+
+        assert creation_time_utils.get_formatted_time(date) == "14 Sep @ 10:48PM"
+        assert (
+            creation_time_utils.to_timestamp(
+                datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+            )
+            == 1767225600
+        )
+
+
+class TestPersonalInfoDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_get_steam_cookie_file_name() -> None:
+        assert personal_info.get_steam_cookie_file_name().endswith(
+            "personal_info.json",
+        )
+
+    @staticmethod
+    def test_update_cookie_dict_with_new_field() -> None:
+        assert personal_info.update_cookie_dict(
+            {"a": "1"},
+            {"b": "2"},
+            verbose=True,
+        ) == {"a": "1", "b": "2"}
+
+    @staticmethod
+    def test_main() -> None:
+        personal_info.main()
+
+
+class TestParsingUtilsDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_parse_javascript_one_liner_verbose() -> None:
+        badges_as_str = '[{"appid":996580,"name":"Spyro","series":1,"price":"400","unavailable":true,"available_at_time":"4 Sep @ 7:06pm"}]'
+
+        badge_creation_details = parsing_utils.parse_javascript_one_liner(
+            badges_as_str,
+            verbose=True,
+        )
+
+        assert badge_creation_details["996580"]["gem_value"] == 400
+
+    @staticmethod
+    def test_parse_augmented_steam_drop_down_menu_verbose() -> None:
+        lines = [
+            '<option value="33680" class="available">Eversion - 1000 Gems</option>'
+        ]
+
+        badge_creation_details = parsing_utils.parse_augmented_steam_drop_down_menu(
+            lines,
+            verbose=True,
+        )
+
+        assert badge_creation_details["33680"]["gem_value"] == 1000
+
+    @staticmethod
+    def test_parse_badge_creation_details_verbose() -> None:
+        assert parsing_utils.parse_badge_creation_details(
+            from_javascript=True,
+            verbose=True,
+        )
+        assert parsing_utils.parse_badge_creation_details(
+            from_javascript=False,
+            verbose=True,
+        )
+
+
+class TestUtilsDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_remaining_file_name_helpers() -> None:
+        assert utils.get_listing_details_output_file_name().endswith(
+            "listing_details.json",
+        )
+        assert utils.get_listing_details_output_file_name_for_profile_backgrounds().endswith(
+            "listing_details_for_profile_backgrounds.json",
+        )
+        assert utils.get_listing_details_output_file_name_for_emoticons().endswith(
+            "listing_details_for_emoticons.json",
+        )
+        assert utils.get_listing_details_output_file_name_for_foil_cards().endswith(
+            "listing_details_for_foil_cards.json",
+        )
+        assert utils.get_listing_output_file_name_for_profile_backgrounds().endswith(
+            "listings_for_profile_backgrounds.json",
+        )
+        assert utils.get_market_order_file_name_for_profile_backgrounds().endswith(
+            "market_orders_for_profile_backgrounds.json",
+        )
+        assert utils.get_market_order_file_name_for_emoticons().endswith(
+            "market_orders_for_emoticons.json",
+        )
+
+
+class TestDownloadSteamCardExchangeDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_get_steamcardexchange_api_params() -> None:
+        params = download_steam_card_exchange.get_steamcardexchange_api_params()
+
+        assert "GetBoosterPrices" in params
+        assert "_" in params
+
+    @staticmethod
+    def test_main() -> None:
+        with mock.patch(
+            "src.download_steam_card_exchange.load_data_from_steam_card_exchange",
+            return_value={"data": []},
+        ):
+            assert download_steam_card_exchange.main() is True
+
+        with mock.patch(
+            "src.download_steam_card_exchange.download_data_from_steam_card_exchange",
+            return_value={"data": []},
+        ):
+            assert download_steam_card_exchange.main(force_update=True) is True
+
+
+class TestDropRateEstimatesDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_verbose_outputs() -> None:
+        estimates_by_category = drop_rate_estimates.get_drop_rate_estimates(
+            verbose=True,
+        )
+
+        assert "badges" in estimates_by_category
+
+        estimates = (
+            drop_rate_estimates.get_drop_rate_estimates_based_on_item_rarity_pattern(
+                verbose=True,
+            )
+        )
+
+        assert drop_rate_estimates.get_drop_rate_field() in estimates
+
+
+class TestBatchCreatePacksDeepMethods(unittest.TestCase):
+    @staticmethod
+    def test_get_manually_selected_app_ids() -> None:
+        assert len(batch_create_packs.get_manually_selected_app_ids()) == 3
+
+    @staticmethod
+    def test_filter_app_ids_based_on_badge_data() -> None:
+        filtered_badge_data = {
+            "1286830": {"name": "B", "listing_hash": "1286830-B Booster Pack"},
+            "33680": {"name": "A", "listing_hash": "33680-A Booster Pack"},
+        }
+
+        app_ids, _data = batch_create_packs.filter_app_ids_based_on_badge_data(
+            ["1286830", "33680", "999"],
+            filtered_badge_data=filtered_badge_data,
+        )
+
+        assert app_ids == ["33680", "1286830"]
+
+        with mock.patch(
+            "src.batch_create_packs.get_filtered_badge_data",
+            return_value=filtered_badge_data,
+        ) as get_data_mock:
+            app_ids, _data = batch_create_packs.filter_app_ids_based_on_badge_data(
+                ["1286830"],
+            )
+
+        assert app_ids == ["1286830"]
+        get_data_mock.assert_called_once_with(
+            retrieve_listings_from_scratch=False,
+            enforced_sack_of_gems_price=None,
+            minimum_allowed_sack_of_gems_price=None,
+            quick_check_with_tracked_booster_packs=False,
+            check_ask_price=False,
+            from_javascript=True,
+        )
+
+    @staticmethod
+    def test_create_packs_for_app_ids() -> None:
+        filtered_badge_data = {
+            "1286830": {
+                "name": "A",
+                "listing_hash": "1286830-A Booster Pack",
+                "gem_price": Decimal("0.5"),
+            },
+        }
+
+        with (
+            mock.patch(
+                "src.batch_create_packs.create_booster_pack",
+                return_value={"success": 1},
+            ) as create_mock,
+            mock.patch(
+                "src.batch_create_packs.update_and_save_next_creation_times",
+                return_value={"1286830": "14 Sep @ 10:48pm"},
+            ),
+        ):
+            creation_results, next_creation_times = (
+                batch_create_packs.create_packs_for_app_ids(
+                    ["1286830", "999"],
+                    filtered_badge_data=filtered_badge_data,
+                    is_a_simulation=False,
+                    verbose=True,
+                )
+            )
+
+        assert creation_results == {"1286830-A Booster Pack": {"success": 1}}
+        assert next_creation_times == {"1286830": "14 Sep @ 10:48pm"}
+        create_mock.assert_called_once_with(app_id="1286830", is_marketable=True)
+
+        with mock.patch(
+            "src.batch_create_packs.update_and_save_next_creation_times",
+            return_value={},
+        ):
+            creation_results, next_creation_times = (
+                batch_create_packs.create_packs_for_app_ids(
+                    ["1286830"],
+                    filtered_badge_data=filtered_badge_data,
+                    is_a_simulation=True,
+                    verbose=True,
+                )
+            )
+
+        assert creation_results == {"1286830-A Booster Pack": None}
+        assert next_creation_times == {}
+
+
+class TestInventoryUtilsDeepMethods2(unittest.TestCase):
+    @staticmethod
+    def test_get_my_steam_profile_id() -> None:
+        assert inventory_utils.get_my_steam_profile_id() == "dummy_steamLoginSecure"
+
+    @staticmethod
+    def test_get_steam_inventory_url_default_profile() -> None:
+        assert (
+            inventory_utils.get_steam_inventory_url()
+            == "https://steamcommunity.com/profiles/dummy_steamLoginSecure/inventory/json/753/6/"
+        )
+
+    @staticmethod
+    def test_get_session_id_default_cookie() -> None:
+        assert inventory_utils.get_session_id() == "dummy_sessionid"
 
 
 if __name__ == "__main__":
