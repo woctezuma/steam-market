@@ -6,6 +6,7 @@
 # In summary, we do not care about buy orders here! We only care about sell orders!
 import argparse
 from decimal import Decimal
+from typing import Final
 
 from src.market_foil_utils import (
     build_dictionary_of_representative_listing_hashes,
@@ -34,15 +35,19 @@ from src.utils import (
     get_listing_output_file_name_for_foil_cards,
 )
 
+DEFAULT_RETRIEVE_LISTINGS_FROM_SCRATCH: Final[bool] = True
+DEFAULT_RETRIEVE_GEM_PRICE_FROM_SCRATCH: Final[bool] = True
+DEFAULT_VERBOSE: Final[bool] = True
+
 
 def apply_workflow_for_foil_cards(
     *,
-    retrieve_listings_from_scratch: bool = False,
+    retrieve_listings_from_scratch: bool = DEFAULT_RETRIEVE_LISTINGS_FROM_SCRATCH,
     price_threshold_in_cents_for_a_foil_card: Decimal | None = None,
-    retrieve_gem_price_from_scratch: bool = False,
+    retrieve_gem_price_from_scratch: bool = DEFAULT_RETRIEVE_GEM_PRICE_FROM_SCRATCH,
     enforced_sack_of_gems_price: Decimal | None = None,  # price in euros
     start_index: int = 0,
-    verbose: bool = True,
+    verbose: bool = DEFAULT_VERBOSE,
 ) -> bool:
     listing_output_file_name = get_listing_output_file_name_for_foil_cards()
     listing_details_output_file_name = (
@@ -231,22 +236,24 @@ def apply_workflow_for_foil_cards(
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Find market arbitrages with foil cards, e.g. buy a foil card and turn it into more gems than its cost.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
     parser.add_argument(
         "--retrieve-listings-from-scratch",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=DEFAULT_RETRIEVE_LISTINGS_FROM_SCRATCH,
     )
     parser.add_argument(
         "--price-threshold-in-cents-for-a-foil-card",
         type=Decimal,
         default=None,
+        help="maximum foil-card ask price in cents",
     )
     parser.add_argument(
         "--retrieve-gem-price-from-scratch",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=DEFAULT_RETRIEVE_GEM_PRICE_FROM_SCRATCH,
     )
     parser.add_argument(
         "--enforced-sack-of-gems-price",
@@ -263,7 +270,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--verbose",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=DEFAULT_VERBOSE,
     )
 
     return parser

@@ -125,6 +125,7 @@ def apply_workflow(
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Find market arbitrages, e.g. sell a pack for more (fee excluded) than the cost to craft it (fee included).",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
     parser.add_argument(
