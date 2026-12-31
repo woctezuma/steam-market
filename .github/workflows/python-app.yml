@@ -29,7 +29,13 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -r requirements.txt -r requirements-dev.txt
+        python -m pip install -e '.[dev]'
+    - name: Build and smoke-test wheel
+      run: |
+        python -m pip wheel --no-deps --wheel-dir /tmp/steam-market-wheel .
+        python -m pip install --no-deps --force-reinstall /tmp/steam-market-wheel/steam_market-0.1.0-py3-none-any.whl
+        cd /tmp
+        python -c "import market_arbitrage, market_arbitrage_with_foil_cards, market_buzz_detector, market_gamble_detector; import src.market_types"
     - name: Lint with ruff
       run: |
         # Rules are centralized in pyproject.toml (shared with .pre-commit-config.yaml)

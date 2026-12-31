@@ -7,14 +7,23 @@ repos:
     hooks:
     - id: ruff-check
       # Rule selection lives in pyproject.toml
-      args: [--fix, --unsafe-fixes, --exit-non-zero-on-fix]
+      args: [--fix, --exit-non-zero-on-fix]
     - id: ruff-format
 
--   repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.3.0
+-   repo: local
     hooks:
     - id: mypy
-      additional_dependencies: [types-requests]
+      name: mypy
+      entry: mypy
+      language: system
+      types_or: [python]
+      pass_filenames: false
+      args:
+      - src
+      - market_arbitrage.py
+      - market_arbitrage_with_foil_cards.py
+      - market_buzz_detector.py
+      - market_gamble_detector.py
       stages: [manual]
 
 -   repo: https://github.com/pre-commit/pre-commit-hooks
