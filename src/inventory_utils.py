@@ -78,6 +78,14 @@ def load_steam_inventory(
     return load_steam_inventory_from_disk(profile_id)
 
 
+def is_valid_steam_inventory(steam_inventory: Any) -> bool:
+    return (
+        isinstance(steam_inventory, dict)
+        and isinstance(steam_inventory.get("rgDescriptions"), dict)
+        and isinstance(steam_inventory.get("rgInventory"), dict)
+    )
+
+
 def download_steam_inventory(
     profile_id: str | None = None,
     *,
@@ -94,9 +102,17 @@ def download_steam_inventory(
     cookie = update_cookie_from_response(cookie, resp_data)
 
     if resp_data.ok:
-        steam_inventory = resp_data.json()
+        try:
+            steam_inventory = resp_data.json()
+        except ValueError:
+            steam_inventory = None
 
-        if save_to_disk:
+        if not is_valid_steam_inventory(steam_inventory):
+            print(
+                f"Inventory for profile {profile_id} returned an unexpected response."
+            )
+            steam_inventory = None
+        elif save_to_disk:
             save_json(steam_inventory, get_steam_inventory_file_name(profile_id))
     else:
         status_code = resp_data.status_code
@@ -314,6 +330,75 @@ def sell_booster_pack(
     return result
 
 
+def _is_marketable(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true"}
+
+    return value is True or value == 1
+
+
+def find_asset_ids_for_listing(
+    listing_hash: str,
+    steam_inventory: dict[str, Any] | None,
+    *,
+    focus_on_marketable_items: bool = True,
+    excluded_asset_ids: set[str] | None = None,
+) -> list[str]:
+    if steam_inventory is None or not is_valid_steam_inventory(steam_inventory):
+        return []
+
+    descriptions = steam_inventory["rgDescriptions"]
+    inventory = steam_inventory["rgInventory"]
+    description_marketability: dict[tuple[str, str], bool] = {}
+    conflicted_descriptions: set[tuple[str, str]] = set()
+
+    for description in descriptions.values():
+        if not isinstance(description, dict):
+            continue
+        if description.get("market_hash_name") != listing_hash:
+            continue
+
+        class_id = description.get("classid")
+        instance_id = description.get("instanceid")
+        if class_id is None or instance_id is None:
+            continue
+
+        key = (str(class_id), str(instance_id))
+        marketable = _is_marketable(description.get("marketable"))
+        if (
+            key in description_marketability
+            and description_marketability[key] != marketable
+        ):
+            conflicted_descriptions.add(key)
+        else:
+            description_marketability[key] = marketable
+
+    excluded = excluded_asset_ids or set()
+    candidates = []
+    for asset in inventory.values():
+        if not isinstance(asset, dict):
+            continue
+
+        asset_id = asset.get("id")
+        class_id = asset.get("classid")
+        instance_id = asset.get("instanceid")
+        if asset_id is None or class_id is None or instance_id is None:
+            continue
+
+        asset_id = str(asset_id)
+        key = (str(class_id), str(instance_id))
+        if asset_id in excluded or key in conflicted_descriptions:
+            continue
+        if key not in description_marketability:
+            continue
+        if focus_on_marketable_items and not description_marketability[key]:
+            continue
+
+        candidates.append(asset_id)
+
+    return sorted(set(candidates))
+
+
 def retrieve_asset_id(
     listing_hash: str,
     steam_inventory: dict[str, Any] | None = None,
@@ -325,60 +410,58 @@ def retrieve_asset_id(
     if steam_inventory is None:
         steam_inventory = load_steam_inventory(profile_id=profile_id)
 
-    descriptions = steam_inventory["rgDescriptions"] if steam_inventory else {}
-
-    matched_element = {}
-
-    for element in descriptions:
-        if descriptions[element]["market_hash_name"] == listing_hash:
-            matched_element["market_hash_name"] = descriptions[element][
-                "market_hash_name"
-            ]
-            matched_element["appid"] = descriptions[element]["appid"]
-            matched_element["classid"] = descriptions[element]["classid"]
-            matched_element["instanceid"] = descriptions[element]["instanceid"]
-            matched_element["type"] = descriptions[element]["type"]
-            matched_element["marketable"] = descriptions[element]["marketable"]
-
-            is_marketable_as_int = matched_element["marketable"]
-            is_marketable = bool(is_marketable_as_int != 0)
-
-            if is_marketable or (not focus_on_marketable_items):
-                if verbose:
-                    print(
-                        "\nItem found without requiring to go through the entire inventory.",
-                    )
-                break
-
-    has_been_matched = bool(len(matched_element) > 0)
-
-    if has_been_matched:
-        community_inventory = steam_inventory["rgInventory"] if steam_inventory else {}
-
-        for element in community_inventory:
-            if (
-                community_inventory[element]["classid"] == matched_element["classid"]
-                and community_inventory[element]["instanceid"]
-                == matched_element["instanceid"]
-            ):
-                matched_element["id"] = community_inventory[element]["id"]
-                matched_element["amount"] = community_inventory[element]["amount"]
-                matched_element["pos"] = community_inventory[element]["pos"]
-                break
-
-        print(f"\nItem matched in the inventory for {listing_hash}.")
-    else:
-        print(f"\nNo matched item in the inventory for {listing_hash}.")
+    candidates = find_asset_ids_for_listing(
+        listing_hash,
+        steam_inventory,
+        focus_on_marketable_items=focus_on_marketable_items,
+    )
+    if len(candidates) == 1:
+        return candidates[0]
 
     if verbose:
-        print(matched_element)
+        reason = (
+            "no eligible asset ID"
+            if not candidates
+            else f"{len(candidates)} eligible asset IDs"
+        )
+        print(f"Skipping {listing_hash}: {reason}.")
 
-    try:
-        asset_id = matched_element["id"]
-    except KeyError:
-        asset_id = None
+    return None
 
-    return asset_id
+
+def find_new_asset_ids_for_listings(
+    listing_hashes: list[str],
+    inventory_before: dict[str, Any] | None,
+    inventory_after: dict[str, Any] | None,
+    *,
+    focus_on_marketable_items: bool = True,
+) -> dict[str, str]:
+    if not is_valid_steam_inventory(inventory_before) or not is_valid_steam_inventory(
+        inventory_after,
+    ):
+        return {}
+
+    new_asset_ids = {}
+    for listing_hash in listing_hashes:
+        before_ids = set(
+            find_asset_ids_for_listing(
+                listing_hash,
+                inventory_before,
+                focus_on_marketable_items=focus_on_marketable_items,
+            ),
+        )
+        after_ids = set(
+            find_asset_ids_for_listing(
+                listing_hash,
+                inventory_after,
+                focus_on_marketable_items=focus_on_marketable_items,
+            ),
+        )
+        new_ids = sorted(after_ids - before_ids)
+        if len(new_ids) == 1:
+            new_asset_ids[listing_hash] = new_ids[0]
+
+    return new_asset_ids
 
 
 def create_booster_packs_for_batch(listing_hashes: list[str]) -> dict[str, dict | None]:
@@ -399,26 +482,50 @@ def sell_booster_packs_for_batch(
     update_steam_inventory: bool = True,
     focus_on_marketable_items: bool = True,
     profile_id: str | None = None,
+    asset_ids_by_listing_hash: dict[str, str] | None = None,
+    steam_inventory: dict[str, Any] | None = None,
 ) -> dict[str, dict | None]:
-    results = {}
-
-    steam_inventory = load_steam_inventory(
-        profile_id=profile_id,
-        update_steam_inventory=update_steam_inventory,
-    )
-
-    for listing_hash, price_in_cents in price_dict_for_listing_hashes.items():
-        asset_id = retrieve_asset_id(
-            listing_hash=listing_hash,
-            steam_inventory=steam_inventory,
-            focus_on_marketable_items=focus_on_marketable_items,
+    results: dict[str, dict | None] = {}
+    if steam_inventory is None:
+        steam_inventory = load_steam_inventory(
             profile_id=profile_id,
+            update_steam_inventory=update_steam_inventory,
         )
 
-        if asset_id is not None:
-            result = sell_booster_pack(asset_id=asset_id, price_in_cents=price_in_cents)
+    unavailable_asset_ids: set[str] = set()
+    for listing_hash, price_in_cents in price_dict_for_listing_hashes.items():
+        candidates = find_asset_ids_for_listing(
+            listing_hash,
+            steam_inventory,
+            focus_on_marketable_items=focus_on_marketable_items,
+            excluded_asset_ids=unavailable_asset_ids,
+        )
 
-            results[listing_hash] = result
+        if asset_ids_by_listing_hash is not None:
+            asset_id = asset_ids_by_listing_hash.get(listing_hash)
+            if asset_id is None:
+                print(f"Skipping sale for {listing_hash}: no unique new asset ID.")
+                results[listing_hash] = None
+                continue
+            if asset_id not in candidates:
+                print(
+                    f"Skipping sale for {listing_hash}: asset ID {asset_id} is not eligible.",
+                )
+                results[listing_hash] = None
+                continue
+        else:
+            if len(candidates) != 1:
+                print(
+                    f"Skipping sale for {listing_hash}: expected one eligible asset ID, found {len(candidates)}.",
+                )
+                results[listing_hash] = None
+                continue
+            asset_id = candidates[0]
+
+        result = sell_booster_pack(asset_id=asset_id, price_in_cents=price_in_cents)
+        results[listing_hash] = result
+        if result is not None and result.get("success"):
+            unavailable_asset_ids.add(asset_id)
 
     return results
 
@@ -430,7 +537,15 @@ def create_then_sell_booster_packs_for_batch(
     focus_on_marketable_items: bool = True,
     profile_id: str | None = None,
 ) -> tuple[dict[str, dict | None], dict[str, dict | None]]:
-    listing_hashes = list(price_dict_for_listing_hashes.keys())
+    listing_hashes = list(price_dict_for_listing_hashes)
+    inventory_before = (
+        load_steam_inventory(
+            profile_id=profile_id,
+            update_steam_inventory=update_steam_inventory,
+        )
+        if listing_hashes
+        else None
+    )
 
     creation_results = create_booster_packs_for_batch(listing_hashes)
     successful_prices = {
@@ -439,12 +554,33 @@ def create_then_sell_booster_packs_for_batch(
         if is_booster_pack_creation_successful(creation_results.get(listing_hash))
     }
 
-    sale_results = sell_booster_packs_for_batch(
-        successful_prices,
-        update_steam_inventory=update_steam_inventory,
-        focus_on_marketable_items=focus_on_marketable_items,
-        profile_id=profile_id,
-    )
+    if not successful_prices:
+        sale_results = {}
+    else:
+        inventory_after = load_steam_inventory(
+            profile_id=profile_id,
+            update_steam_inventory=True,
+        )
+        if not is_valid_steam_inventory(
+            inventory_before,
+        ) or not is_valid_steam_inventory(inventory_after):
+            print("Skipping sales: valid before and after inventories are required.")
+            sale_results = dict.fromkeys(successful_prices)
+        else:
+            asset_ids_by_listing_hash = find_new_asset_ids_for_listings(
+                list(successful_prices),
+                inventory_before,
+                inventory_after,
+                focus_on_marketable_items=focus_on_marketable_items,
+            )
+            sale_results = sell_booster_packs_for_batch(
+                successful_prices,
+                update_steam_inventory=update_steam_inventory,
+                focus_on_marketable_items=focus_on_marketable_items,
+                profile_id=profile_id,
+                asset_ids_by_listing_hash=asset_ids_by_listing_hash,
+                steam_inventory=inventory_after,
+            )
 
     update_and_save_next_creation_times(creation_results)
 
