@@ -183,8 +183,8 @@ def determine_whether_a_booster_pack_can_be_crafted(
         delta = parsed_next_creation_time - current_time
         delta_in_seconds = delta.total_seconds()
 
-        # parsed_next_creation_time < current_time
-        cooldown_has_ended = bool(delta_in_seconds < 0)
+        # parsed_next_creation_time <= current_time
+        cooldown_has_ended = bool(delta_in_seconds <= 0)
 
         # current_time + cooldown < parsed_next_creation_time
         # NB: this is necessary because we do not keep track of the year.

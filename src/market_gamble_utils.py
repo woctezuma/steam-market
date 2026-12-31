@@ -210,10 +210,13 @@ def filter_out_candidates_whose_ask_price_is_below_threshold(
 
     # Filter out candidates for which the ask is below a given threshold
 
+    user_chosen_price_threshold_in_euros = (
+        price_threshold_in_cents / 100 if price_threshold_in_cents is not None else None
+    )
     return filter_out_badges_with_low_sell_price(
         badge_data,
         category_name=category_name,
-        user_chosen_price_threshold=price_threshold_in_cents,
+        user_chosen_price_threshold_in_euros=user_chosen_price_threshold_in_euros,
     )
 
 

@@ -83,7 +83,7 @@ def apply_workflow(
     latest_badge_arbitrages = update_badge_arbitrages_with_latest_market_order_data(
         badge_data=filtered_badge_data,
         arbitrage_data=badge_arbitrages,
-        retrieve_market_orders_online=True,
+        retrieve_market_orders_online=retrieve_market_orders_online,
         verbose=verbose,
     )
     # Update marketability status

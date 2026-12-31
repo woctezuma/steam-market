@@ -55,7 +55,7 @@ def download_free_apps(method: str = "price", *, verbose: bool = True) -> set[st
         data = steamspypi.load()
 
         free_apps = {
-            game["appid"]
+            str(game["appid"])
             for game in data.values()
             if game["initialprice"]
             is not None  # I don't know what to do in the rare case that price is None.
@@ -104,13 +104,12 @@ def load_free_apps_with_trading_cards(
     if list_of_methods is None:
         list_of_methods = ["price", "genre", "tag"]
 
-    if free_apps is None:
-        free_apps = set()
+    free_apps = set() if free_apps is None else {str(app_id) for app_id in free_apps}
 
     for method in list_of_methods:
         new_free_apps = download_free_apps(method=method)
 
-        free_apps.update(new_free_apps)
+        free_apps.update(str(app_id) for app_id in new_free_apps)
 
     if verbose:
         print(f"Free apps: {len(free_apps)}")

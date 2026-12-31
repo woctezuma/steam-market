@@ -87,18 +87,17 @@ def update_and_save_cookie_to_disk_if_values_changed(
     if fields is None:
         fields = ["steamLoginSecure", "sessionid", "steamDidLoginRefresh"]
 
-    relevant_fields = set(fields)
-    relevant_fields = relevant_fields.intersection(cookie.keys())
-    relevant_fields = relevant_fields.intersection(dict_with_new_values.keys())
+    relevant_fields = set(fields).intersection(dict_with_new_values)
+    updated_values = {
+        field: dict_with_new_values[field]
+        for field in relevant_fields
+        if cookie.get(field) != dict_with_new_values[field]
+    }
 
-    is_cookie_to_be_updated = any(
-        dict_with_new_values[field] != cookie[field] for field in relevant_fields
-    )
-
-    if is_cookie_to_be_updated:
+    if updated_values:
         cookie = update_cookie_dict(
             original_cookie=cookie,
-            dict_with_new_values=dict_with_new_values,
+            dict_with_new_values=updated_values,
             verbose=verbose,
         )
 

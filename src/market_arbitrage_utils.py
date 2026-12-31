@@ -80,7 +80,7 @@ def filter_out_badges_recently_crafted(
 
 def determine_whether_an_arbitrage_might_exist(
     badge_data: dict[str, Any],
-    user_chosen_price_threshold: Decimal | None = None,
+    user_chosen_price_threshold_in_euros: Decimal | None = None,
 ) -> bool:
     sell_price_including_fee = badge_data["sell_price"]
     sell_price_without_fee = compute_sell_price_without_fee(sell_price_including_fee)
@@ -93,7 +93,7 @@ def determine_whether_an_arbitrage_might_exist(
         # the 'gem_price' field in badge_data.
         gem_price_with_fee = None
 
-    if user_chosen_price_threshold is None:
+    if user_chosen_price_threshold_in_euros is None:
         # Variable price threshold, automatically computed for each game.
         # Always use this option if you work with BOOSTER PACKS, because the cost to craft a pack changes for each game!
         price_threshold = gem_price_with_fee
@@ -101,7 +101,7 @@ def determine_whether_an_arbitrage_might_exist(
         # Constant price threshold, enforced by the user.
         # Caveat: this is only useful to prune out candidates for PROFILE BACKGROUNDS or EMOTICONS, because the cost to
         #         craft a **badge** does not depend on the game, contrary to the cost to craft a **booster pack**.
-        price_threshold = user_chosen_price_threshold
+        price_threshold = user_chosen_price_threshold_in_euros
 
     if price_threshold is None:
         error_message = (
@@ -124,7 +124,7 @@ def determine_whether_sell_price_is_unknown(badge_data: dict[str, Any]) -> bool:
 
 def filter_out_badges_with_low_sell_price(
     aggregated_badge_data: dict[str, dict],
-    user_chosen_price_threshold: Decimal | None = None,
+    user_chosen_price_threshold_in_euros: Decimal | None = None,
     category_name: str | None = None,
     *,
     verbose: bool = True,
@@ -135,10 +135,10 @@ def filter_out_badges_with_low_sell_price(
     if category_name is None:
         category_name = "booster packs"
 
-    if user_chosen_price_threshold is None:
+    if user_chosen_price_threshold_in_euros is None:
         threshold_name = "gem price"
     else:
-        threshold_name = f"user-chosen price threshold {user_chosen_price_threshold / 100:.2f} {CURRENCY_SYMBOL}"
+        threshold_name = f"user-chosen price threshold {user_chosen_price_threshold_in_euros:.2f} {CURRENCY_SYMBOL}"
 
     filtered_badge_data = {}
 
@@ -151,7 +151,7 @@ def filter_out_badges_with_low_sell_price(
 
         an_arbitrage_might_exist = determine_whether_an_arbitrage_might_exist(
             individual_badge_data,
-            user_chosen_price_threshold=user_chosen_price_threshold,
+            user_chosen_price_threshold_in_euros=user_chosen_price_threshold_in_euros,
         )
 
         if sell_price_is_unknown or an_arbitrage_might_exist:
