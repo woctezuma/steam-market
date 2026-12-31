@@ -1,5 +1,6 @@
 from typing import Final
 
+from src.market_types import RateLimits
 from src.utils import get_cushioned_cooldown_in_seconds
 
 # Steam locale and currency configuration.
@@ -16,7 +17,7 @@ def get_rate_limits(
     api_type: str,
     *,
     has_secured_cookie: bool = False,
-) -> dict[str, int]:
+) -> RateLimits:
     if has_secured_cookie:
         base_limits = {
             "market_order": {"queries": 50, "minutes": 1},

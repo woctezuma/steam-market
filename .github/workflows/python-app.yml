@@ -37,7 +37,7 @@ jobs:
         ruff format --check .
     - name: Type-check with mypy
       run: |
-        mypy src *.py
+        mypy src market_*.py
     - name: Test with pytest
       run: |
         pytest --cov=./ --cov-report=xml

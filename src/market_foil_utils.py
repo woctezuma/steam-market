@@ -10,6 +10,7 @@ from src.market_listing import (
     update_all_listing_details,
 )
 from src.market_search import load_all_listings
+from src.market_types import ListingDetails
 from src.personal_info import get_cookie_dict
 from src.rate_limit_utils import RateLimiter
 from src.sack_of_gems import get_num_gems_per_sack_of_gems, load_sack_of_gems_price
@@ -29,7 +30,7 @@ def get_steam_goo_value_url() -> str:
 
 def get_item_type_no_for_trading_cards(
     listing_hash: str | None = None,
-    all_listing_details: dict[str, dict] | None = None,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     listing_details_output_file_name: str | None = None,
     *,
     verbose: bool = True,
@@ -55,6 +56,7 @@ def get_item_type_no_for_trading_cards(
     # Item type: 20	Goo value: 100      Uncommon profile background 3
     # Item type: 21	Goo value: 100      Rare profile background 5
 
+    item_type_no: int | None
     if listing_hash is None:
         item_type_no = 2
 
@@ -696,7 +698,7 @@ def print_arbitrages_for_foil_cards(
 def find_app_ids_with_unknown_item_type_for_their_representatives(
     groups_by_app_id: dict[str, list[str]],
     listing_candidates: list[str],
-    all_listing_details: dict[str, dict] | None = None,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     listing_details_output_file_name: str | None = None,
     *,
     verbose: bool = True,
@@ -733,7 +735,7 @@ def find_app_ids_with_unknown_item_type_for_their_representatives(
 def download_missing_goo_details(
     groups_by_app_id: dict[str, list[str]],
     listing_candidates: list[str],
-    all_listing_details: dict[str, dict] | None = None,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     listing_details_output_file_name: str | None = None,
     goo_details_file_name_for_for_foil_cards: str | None = None,
     enforced_app_ids_to_process: list[str] | None = None,
@@ -877,7 +879,7 @@ def find_item_type_for_app_id(
     app_id: str,
     groups_by_app_id: dict[str, list[str]],
     listing_candidates: list[str],
-    all_listing_details: dict[str, dict] | None = None,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     listing_details_output_file_name: str | None = None,
     dictionary_of_representative_listing_hashes: dict[str, list[str]] | None = None,
     *,
@@ -918,7 +920,7 @@ def download_goo_value_for_app_id(
     app_id: str,
     groups_by_app_id: dict[str, list[str]],
     listing_candidates: list[str],
-    all_listing_details: dict[str, dict] | None = None,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     listing_details_output_file_name: str | None = None,
     dictionary_of_representative_listing_hashes: dict[str, list[str]] | None = None,
     *,
@@ -941,7 +943,7 @@ def download_goo_value_for_app_id(
 
 
 def build_dictionary_of_representative_listing_hashes(
-    all_listing_details: dict[str, dict] | None = None,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     listing_details_output_file_name: str | None = None,
 ) -> dict[str, list[str]]:
     if listing_details_output_file_name is None:

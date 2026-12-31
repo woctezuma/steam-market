@@ -9,6 +9,7 @@ from src.exceptions import UnexpectedResponseError
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_search import load_all_listings
+from src.market_types import ItemNameId, ListingDetails
 from src.personal_info import get_cookie_dict
 from src.rate_limit_utils import RateLimiter
 from src.utils import (
@@ -315,8 +316,8 @@ def get_listing_details(
     cookie: dict[str, str] | None = None,
     *,
     render_as_json: bool = False,
-) -> tuple[dict[str, dict], int]:
-    listing_details: dict[str, dict] = {}
+) -> tuple[dict[str, ListingDetails], int]:
+    listing_details: dict[str, ListingDetails] = {}
 
     url = get_steam_market_listing_url(
         listing_hash=listing_hash,
@@ -361,11 +362,11 @@ def get_listing_details(
 
 def get_listing_details_batch(
     listing_hashes: list[str] | dict[str, dict],
-    all_listing_details: dict[str, dict] | None = None,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     *,
     save_to_disk: bool = True,
     listing_details_output_file_name: str | None = None,
-) -> dict[str, dict]:
+) -> dict[str, ListingDetails]:
     if listing_details_output_file_name is None:
         listing_details_output_file_name = get_listing_details_output_file_name()
 
@@ -415,7 +416,7 @@ def get_listing_details_batch(
 def update_all_listing_details(
     listing_hashes: list[str] | dict[str, dict] | None = None,
     listing_details_output_file_name: str | None = None,
-) -> dict[str, dict]:
+) -> dict[str, ListingDetails]:
     # Caveat: this is mostly useful if download_all_listing_details() failed in the middle of the process, and you want
     # to restart the process without risking losing anything, in case the process fails again.
 
@@ -443,7 +444,7 @@ def update_all_listing_details(
 
 def load_all_listing_details(
     listing_details_output_file_name: str | None = None,
-) -> dict[str, dict]:
+) -> dict[str, ListingDetails]:
     if listing_details_output_file_name is None:
         listing_details_output_file_name = get_listing_details_output_file_name()
 
@@ -482,7 +483,7 @@ def get_item_nameid_batch(
     listing_hashes: list[str] | dict[str, dict],
     listing_details_output_file_name: str | None = None,
     listing_hashes_to_forcefully_process: list[str] | None = None,
-) -> dict[str, dict]:
+) -> dict[str, ItemNameId]:
     if listing_hashes_to_forcefully_process is None:
         listing_hashes_to_forcefully_process = []
 
@@ -492,7 +493,7 @@ def get_item_nameid_batch(
     try:
         listing_details = load_json(listing_details_output_file_name)
 
-        item_nameids: dict[str, dict] = {}
+        item_nameids: dict[str, ItemNameId] = {}
         listing_hashes_to_process = []
         for listing_hash in listing_hashes:
             item_nameids[listing_hash] = {}
@@ -550,7 +551,7 @@ def get_item_nameid_batch(
 
 def update_marketability_status(
     few_selected_listing_hashes: list[str],
-) -> dict[str, dict]:
+) -> dict[str, ItemNameId]:
     return get_item_nameid_batch(
         listing_hashes=[],
         listing_hashes_to_forcefully_process=few_selected_listing_hashes,
