@@ -58,6 +58,25 @@ class TestFoilWorkflow(unittest.TestCase):
                 verbose=False,
             )
 
+            assert (
+                market_arbitrage_with_foil_cards.get_item_nameid_batch.call_args.kwargs[
+                    "require_goo_metadata"
+                ]
+                is True
+            )
+            assert (
+                market_arbitrage_with_foil_cards.download_missing_goo_details.call_args.kwargs[
+                    "all_listing_details"
+                ]
+                == listing_details
+            )
+            assert (
+                market_arbitrage_with_foil_cards.determine_whether_an_arbitrage_might_exist_for_foil_cards.call_args.kwargs[
+                    "all_listing_details"
+                ]
+                == listing_details
+            )
+
         assert result is True
 
 

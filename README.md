@@ -160,19 +160,11 @@ python -m src.inventory_utils --create-then-sell-booster-pack
 
 Sales fail closed when an asset ID is missing or ambiguous. Create-then-sell requires valid before/after inventories and exactly one new eligible asset ID; explicit IDs are validated against eligible candidates, and assets sold or awaiting confirmation are excluded from later sales in the same batch.
 
-**Caveat**: make sure to manually check the goo value of cards with a tool such as [this bookmarklet](https://gaming.stackexchange.com/a/351941).
-Indeed, if an arbitrage with foil cards looks too good to be true, it is likely that the goo value was bugged,
-because of a wrong item type.
-It can happen for instance if the goo value actually corresponds to emoticon or a profile background, and was then
-multiplied by 10 to get the value of the non-existent "foil" version of this emoticon or profile background.
+### Goo-value safety for unowned listings
 
-```javascript
-javascript:var a=g_rgAssets[Object.keys(g_rgAssets)[0]],b=a[Object.keys(a)[0]],c=b[Object.keys(b)[0]],gem_action=c.owner_actions&&c.owner_actions.filter(function(d){return/javascript:GetGooValue/.test(d.link)})[0];if(gem_action){var matches=gem_action.link.match(/javascript:GetGooValue\( '%contextid%', '%assetid%', (\d+), (\d+), \d+ \)/);fetch("https://steamcommunity.com/auction/ajaxgetgoovalueforitemtype/?appid="+matches[1]+"&item_type="+matches[2]+"&border_color=0").then(function(d){return d.json()}).then(function(d){alert("This is worth "+d.goo_value+" gems")})["catch"](function(d){return console.error(d)})}else alert("This is worth 0 gems");
-```
+For unowned market listings, the foil workflow reads the exact listing's `GetGooValue` owner action from legacy `g_rgAssets` data or the SSR query data. It validates the action's app ID, item type, and border color, and requires consistent metadata across the actions found on the page. Missing, malformed, or conflicting metadata skips the listing instead of guessing item type `2` or applying a blanket foil multiplier.
 
-**Caveat²**: the bookmarklet linked above does not account for foil versions, so you should multiply by 10 the goo value
-if you are interested in foil cards. You can check by yourself that the bookmarklet returns the same goo values for 
-normal cards and for foil cards.
+Goo values are cached by `(app_id, item_type, border_color)`, so listings with different metadata cannot share a cached value. Legacy app-only cache entries are ignored. Endpoint responses are accepted only when they contain a successful status and a non-negative integer `goo_value` (numeric strings are accepted).
 
 ## Drop-rate estimates
 

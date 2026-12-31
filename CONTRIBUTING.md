@@ -43,6 +43,8 @@ Tests use mocked HTTP endpoints and small synthetic fixtures generated in a temp
 
 Test modules are split by source area under `tests/`. Shared response payloads and environment setup live in `tests/helpers.py`. Local HTTP mocks assert that every registered request is executed; rate-limit tests also assert request and cooldown ordering.
 
+Goo-value tests use synthetic unowned listing pages in both legacy and SSR formats. They cover exact-action parsing, app-ID and border-color validation, conflicting actions, missing metadata, legacy cache keys, and malformed endpoint responses. Production goo lookups fail closed and use `(app_id, item_type, border_color)` cache keys.
+
 Run a focused module while developing:
 
 ```bash

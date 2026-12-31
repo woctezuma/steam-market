@@ -1,6 +1,14 @@
 from decimal import Decimal
 
 from src.api_utils import CURRENCY_SYMBOL, get_rate_limits
+from src.goo_utils import (
+    get_goo_cache_key,
+    get_goo_value_metadata_from_listing_details,
+    is_valid_goo_value,
+    parse_goo_cache_key,
+    parse_goo_value_response,
+    validate_goo_value_metadata,
+)
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_gamble_utils import update_all_listings_for_foil_cards
@@ -10,7 +18,7 @@ from src.market_listing import (
     update_all_listing_details,
 )
 from src.market_search import load_all_listings
-from src.market_types import ListingDetails
+from src.market_types import GooValueMetadata, ListingDetails
 from src.personal_info import get_cookie_dict
 from src.rate_limit_utils import RateLimiter
 from src.sack_of_gems import get_num_gems_per_sack_of_gems, load_sack_of_gems_price
@@ -28,6 +36,39 @@ def get_steam_goo_value_url() -> str:
     return "https://steamcommunity.com/auction/ajaxgetgoovalueforitemtype/"
 
 
+def _load_listing_details(
+    all_listing_details: dict[str, ListingDetails] | None,
+    listing_details_output_file_name: str | None,
+) -> dict[str, ListingDetails]:
+    if all_listing_details is not None:
+        return all_listing_details
+    if listing_details_output_file_name is None:
+        listing_details_output_file_name = (
+            get_listing_details_output_file_name_for_foil_cards()
+        )
+    try:
+        return load_all_listing_details(
+            listing_details_output_file_name=listing_details_output_file_name,
+        )
+    except FileNotFoundError:
+        return {}
+
+
+def get_goo_value_metadata_for_listing(
+    listing_hash: str,
+    all_listing_details: dict[str, ListingDetails] | None = None,
+    listing_details_output_file_name: str | None = None,
+) -> GooValueMetadata | None:
+    listing_details = _load_listing_details(
+        all_listing_details,
+        listing_details_output_file_name,
+    )
+    return get_goo_value_metadata_from_listing_details(
+        listing_hash,
+        listing_details.get(listing_hash),
+    )
+
+
 def get_item_type_no_for_trading_cards(
     listing_hash: str | None = None,
     all_listing_details: dict[str, ListingDetails] | None = None,
@@ -35,82 +76,38 @@ def get_item_type_no_for_trading_cards(
     *,
     verbose: bool = True,
 ) -> int | None:
-    # Caveat: the item type is not always equal to 2. Check appID 232770 (POSTAL) for example!
-    # Reference: https://gaming.stackexchange.com/a/351941
-    #
-    # With app_id == 232770 and border_color == 0
-    # ===========================================
-    # Item type: 2	Goo value: 100      Rare emoticon 5
-    # Item type: 3	Goo value: 100      Common emoticon 2
-    # Item type: 4	Goo value: 100      Common emoticon 1
-    # Item type: 5	Goo value: 100      Uncommon emoticon 4
-    # Item type: 6	Goo value: 100      Uncommon emoticon 3
-    # Item type: 12	Goo value: 100      Common profile background 1
-    # Item type: 13	Goo value: 100      Rare profile background 4
-    # Item type: 14	Goo value: 100      Uncommon profile background 2
-    # Item type: 15	Goo value: 40       Normal Card 1
-    # Item type: 16	Goo value: 40       Normal Card 2
-    # Item type: 17	Goo value: 40       Normal Card 3
-    # Item type: 18	Goo value: 40       Normal Card 4
-    # Item type: 19	Goo value: 40       Normal Card 5
-    # Item type: 20	Goo value: 100      Uncommon profile background 3
-    # Item type: 21	Goo value: 100      Rare profile background 5
-
-    item_type_no: int | None
     if listing_hash is None:
-        item_type_no = 2
+        return None
 
-        if verbose:
-            print(
-                f"Assuming item type is equal to {item_type_no}, which might be wrong.",
-            )
-
-    else:
+    should_update = (
+        all_listing_details is None or listing_hash not in all_listing_details
+    )
+    metadata = get_goo_value_metadata_for_listing(
+        listing_hash,
+        all_listing_details,
+        listing_details_output_file_name,
+    )
+    if metadata is None and should_update:
         if listing_details_output_file_name is None:
             listing_details_output_file_name = (
                 get_listing_details_output_file_name_for_foil_cards()
             )
+        updated_details = update_all_listing_details(
+            listing_hashes=[listing_hash],
+            listing_details_output_file_name=listing_details_output_file_name,
+        )
+        metadata = get_goo_value_metadata_from_listing_details(
+            listing_hash,
+            updated_details.get(listing_hash),
+        )
 
-        if all_listing_details is None:
-            all_listing_details = load_all_listing_details(
-                listing_details_output_file_name=listing_details_output_file_name,
-            )
+    if verbose and metadata is not None:
+        print(f"Retrieving item type {metadata['item_type']} for {listing_hash}.")
 
-        try:
-            listing_details = all_listing_details[listing_hash]
-        except KeyError:
-            # Caveat: the code below is not the intended way to find item types, because we do not take into account
-            #         rate limits! This is okay for one listing hash, but this would be an issue for many of them!
-            #
-            #         Ideally, you should have called update_all_listing_details() with
-            #         the FULL list of listing hashes to be processed, stored in variable 'listing_hashes_to_process',
-            #         rather than with just ONE listing hash.
-            listing_hashes_to_process = [listing_hash]
-
-            if verbose:
-                print(
-                    f"A query is necessary to download listing details for {listing_hash}.",
-                )
-
-            updated_all_listing_details = update_all_listing_details(
-                listing_hashes=listing_hashes_to_process,
-                listing_details_output_file_name=listing_details_output_file_name,
-            )
-
-            listing_details = updated_all_listing_details[listing_hash]
-
-        item_type_no = listing_details["item_type_no"]
-
-        if verbose:
-            print(f"Retrieving item type {item_type_no} for {listing_hash}.")
-
-    return item_type_no
+    return metadata["item_type"] if metadata is not None else None
 
 
 def get_border_color_no_for_trading_cards(*, is_foil: bool = False) -> int:
-    # NB: this leads to a goo value 10 times higher than with border_corlor_no equal to zero. However, it seems to
-    # be applied without any check, so that the returned goo values are misleading when applied to any item other
-    # than a trading card, such as an emoticon and a profile background.
     return 1 if is_foil else 0
 
 
@@ -119,60 +116,83 @@ def get_steam_goo_value_parameters(
     item_type: int | None = None,
     listing_hash: str | None = None,
     *,
-    is_foil: bool = True,
+    border_color: int | None = None,
+    is_foil: bool | None = None,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     verbose: bool = True,
 ) -> dict[str, str | int | None]:
-    if item_type is None:
-        item_type = get_item_type_no_for_trading_cards(
-            listing_hash=listing_hash,
-            verbose=verbose,
+    if listing_hash is not None:
+        metadata = get_goo_value_metadata_for_listing(
+            listing_hash,
+            all_listing_details,
         )
+        if metadata is None or metadata["app_id"] != app_id:
+            if verbose:
+                print(f"Validated goo metadata not found for {listing_hash}.")
+            return {"appid": app_id, "item_type": None, "border_color": None}
+        if item_type is not None and item_type != metadata["item_type"]:
+            return {"appid": app_id, "item_type": None, "border_color": None}
+        if border_color is not None and border_color != metadata["border_color"]:
+            return {"appid": app_id, "item_type": None, "border_color": None}
+        item_type = metadata["item_type"]
+        border_color = metadata["border_color"]
 
-    border_color = get_border_color_no_for_trading_cards(is_foil=is_foil)
+    if border_color is None and is_foil is not None:
+        border_color = get_border_color_no_for_trading_cards(is_foil=is_foil)
 
-    params: dict[str, str | int | None] = {
+    return {
         "appid": app_id,
         "item_type": item_type,
         "border_color": border_color,
     }
-
-    return params
 
 
 def query_goo_value(
     app_id: str,
     item_type: int | None,
     *,
+    border_color: int | None = None,
     verbose: bool = True,
 ) -> int | None:
-    cookie = get_cookie_dict()
-
-    url = get_steam_goo_value_url()
-
-    req_data = get_steam_goo_value_parameters(
-        app_id=app_id,
-        item_type=item_type,
+    metadata = validate_goo_value_metadata(
+        {
+            "app_id": app_id,
+            "item_type": item_type,
+            "border_color": border_color,
+        },
     )
+    if metadata is None:
+        return None
 
+    cookie = get_cookie_dict()
+    req_data = get_steam_goo_value_parameters(
+        app_id=metadata["app_id"],
+        item_type=metadata["item_type"],
+        border_color=metadata["border_color"],
+        verbose=verbose,
+    )
     resp_data = http_get(
-        url,
+        get_steam_goo_value_url(),
         params=req_data,
         cookie=cookie,
         timeout=TIMEOUT_IN_SECONDS,
     )
     cookie = update_cookie_from_response(cookie, resp_data)
 
-    if resp_data.ok:
-        result = resp_data.json()
+    if not resp_data.ok:
+        return None
 
-        goo_value = int(result["goo_value"])
+    try:
+        payload = resp_data.json()
+    except (TypeError, ValueError):
+        return None
 
-        if verbose and goo_value > 0:
-            print(
-                f"AppID: {app_id} ; Item type: {item_type} ; Goo value: {goo_value} gems",
-            )
-    else:
-        goo_value = None
+    goo_value = parse_goo_value_response(payload)
+    if verbose and goo_value is not None and goo_value > 0:
+        print(
+            f"AppID: {app_id} ; Item type: {item_type} ; "
+            f"Border color: {border_color} ; Goo value: {goo_value} gems",
+        )
 
     return goo_value
 
@@ -327,10 +347,11 @@ def load_all_goo_details(
         goo_details_file_name = get_goo_details_file_name_for_foil_cards()
 
     try:
-        all_goo_details = load_json(goo_details_file_name)
+        loaded_goo_details = load_json(goo_details_file_name)
     except FileNotFoundError:
-        all_goo_details = {}
+        loaded_goo_details = {}
 
+    all_goo_details = loaded_goo_details if isinstance(loaded_goo_details, dict) else {}
     if verbose:
         print(f"Loading {len(all_goo_details)} goo details from disk.")
 
@@ -346,13 +367,36 @@ def save_all_goo_details(
     save_json(all_goo_details, goo_details_file_name)
 
 
+def get_goo_cache_key_for_listing(
+    listing_hash: str,
+    all_listing_details: dict[str, ListingDetails] | None = None,
+    listing_details_output_file_name: str | None = None,
+) -> str | None:
+    metadata = get_goo_value_metadata_for_listing(
+        listing_hash,
+        all_listing_details,
+        listing_details_output_file_name,
+    )
+    return get_goo_cache_key(metadata) if metadata is not None else None
+
+
+def _get_cached_goo_value(
+    all_goo_details: dict[str, int | None],
+    cache_key: str,
+) -> int | None:
+    value = all_goo_details.get(cache_key)
+    return value if is_valid_goo_value(value) else None
+
+
 def filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
     filtered_cheapest_listing_hashes: list[str],
     goo_details_file_name_for_for_foil_cards: str | None = None,
     *,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     verbose: bool = True,
 ) -> list[str]:
-    # Filter out listings associated with an appID for which we already know the goo details.
+    if all_listing_details is None:
+        return list(filtered_cheapest_listing_hashes)
 
     if goo_details_file_name_for_for_foil_cards is None:
         goo_details_file_name_for_for_foil_cards = (
@@ -364,18 +408,24 @@ def filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
         verbose=verbose,
     )
 
-    app_ids_with_previously_downloaded_goo_details = {
-        app_id
-        for app_id, goo_value in previously_downloaded_all_goo_details.items()
-        if goo_value is not None
-    }
+    filtered_listing_hashes = []
+    for listing_hash in filtered_cheapest_listing_hashes:
+        cache_key = get_goo_cache_key_for_listing(
+            listing_hash,
+            all_listing_details,
+        )
+        if (
+            cache_key is not None
+            and _get_cached_goo_value(
+                previously_downloaded_all_goo_details,
+                cache_key,
+            )
+            is not None
+        ):
+            continue
+        filtered_listing_hashes.append(listing_hash)
 
-    return [
-        listing_hash
-        for listing_hash in filtered_cheapest_listing_hashes
-        if convert_listing_hash_to_app_id(listing_hash)
-        not in app_ids_with_previously_downloaded_goo_details
-    ]
+    return filtered_listing_hashes
 
 
 def propagate_filter_to_representative_listing_hashes(
@@ -478,40 +528,40 @@ def discard_necessarily_unrewarding_app_ids(
 ) -> list[str]:
     if app_ids_with_unreliable_goo_details is None:
         app_ids_with_unreliable_goo_details = []
-
     if app_ids_with_unknown_goo_value is None:
         app_ids_with_unknown_goo_value = []
 
-    app_ids_to_omit = (
-        app_ids_with_unreliable_goo_details + app_ids_with_unknown_goo_value
+    app_ids_to_omit = set(
+        app_ids_with_unreliable_goo_details + app_ids_with_unknown_goo_value,
     )
-
     unrewarding_threshold_in_gems = compute_unrewarding_threshold_in_gems(
         sack_of_gems_price_in_euros=sack_of_gems_price_in_euros,
         retrieve_gem_price_from_scratch=retrieve_gem_price_from_scratch,
         verbose=verbose,
     )
 
-    potentially_rewarding_app_ids = []
-
-    for app_id, goo_value_in_gems in all_goo_details.items():
+    potentially_rewarding_app_ids = set()
+    for cache_key in all_goo_details:
+        metadata = parse_goo_cache_key(cache_key)
+        if metadata is None:
+            continue
+        app_id = metadata["app_id"]
         if app_id in app_ids_to_omit:
             continue
+        goo_value = _get_cached_goo_value(all_goo_details, cache_key)
+        if (
+            goo_value is not None
+            and Decimal(goo_value) >= unrewarding_threshold_in_gems
+        ):
+            potentially_rewarding_app_ids.add(app_id)
 
-        if goo_value_in_gems is None:
-            continue
-
-        if goo_value_in_gems >= unrewarding_threshold_in_gems:
-            potentially_rewarding_app_ids.append(app_id)
-
-    potentially_rewarding_app_ids = sorted(potentially_rewarding_app_ids, key=int)
-
+    sorted_app_ids = sorted(potentially_rewarding_app_ids, key=int)
     if verbose:
         print(
-            f"There are {len(potentially_rewarding_app_ids)} potentially rewarding appIDs.",
+            f"There are {len(sorted_app_ids)} potentially rewarding appIDs.",
         )
 
-    return potentially_rewarding_app_ids
+    return sorted_app_ids
 
 
 def safe_read_from_dict(
@@ -533,22 +583,29 @@ def find_listing_hashes_with_unknown_goo_value(
     app_ids_with_unreliable_goo_details: list[str],
     all_goo_details: dict[str, int | None],
     *,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     verbose: bool = True,
 ) -> list[str]:
+    if all_listing_details is None:
+        all_listing_details = {}
+
     app_ids_with_unknown_goo_value = []
 
     for listing_hash in listing_candidates:
         app_id = convert_listing_hash_to_app_id(listing_hash)
-
         if app_id in app_ids_with_unreliable_goo_details:
             continue
 
-        goo_value_in_gems = safe_read_from_dict(
-            input_dict=all_goo_details,
-            input_key=app_id,
+        cache_key = get_goo_cache_key_for_listing(
+            listing_hash,
+            all_listing_details,
         )
-
-        if goo_value_in_gems is None:
+        goo_value = (
+            _get_cached_goo_value(all_goo_details, cache_key)
+            if cache_key is not None
+            else None
+        )
+        if goo_value is None and app_id not in app_ids_with_unknown_goo_value:
             app_ids_with_unknown_goo_value.append(app_id)
 
     if verbose:
@@ -568,11 +625,11 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
     listing_output_file_name: str | None = None,
     sack_of_gems_price_in_euros: Decimal | None = None,
     *,
+    all_listing_details: dict[str, ListingDetails] | None = None,
     retrieve_gem_price_from_scratch: bool = True,
     verbose: bool = True,
 ) -> dict[str, dict[str, Decimal | int]]:
     if sack_of_gems_price_in_euros is None:
-        # Load the price of a sack of 1000 gems
         sack_of_gems_price_in_euros = load_sack_of_gems_price(
             retrieve_gem_price_from_scratch=retrieve_gem_price_from_scratch,
             verbose=verbose,
@@ -580,40 +637,39 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
 
     if listing_output_file_name is None:
         listing_output_file_name = get_listing_output_file_name_for_foil_cards()
-
     if all_listings is None:
         all_listings = load_all_listings(
             listing_output_file_name=listing_output_file_name,
         )
 
+    if all_listing_details is None:
+        all_listing_details = {}
     if app_ids_with_unreliable_goo_details is None:
         app_ids_with_unreliable_goo_details = []
-
     if app_ids_with_unknown_goo_value is None:
         app_ids_with_unknown_goo_value = []
 
     num_gems_per_sack_of_gems = get_num_gems_per_sack_of_gems()
-
     sack_of_gems_price_in_cents = 100 * sack_of_gems_price_in_euros
-
     arbitrages = {}
 
     for listing_hash in eligible_listing_hashes:
         app_id = convert_listing_hash_to_app_id(listing_hash)
-
         if app_id in app_ids_with_unreliable_goo_details:
-            # NB: This is for goo details which were retrieved with the default item type n° (=2), which can be wrong.
             if verbose:
                 print(f"[X]\tUnreliable goo details for {listing_hash}")
             continue
 
-        goo_value_in_gems = safe_read_from_dict(
-            input_dict=all_goo_details,
-            input_key=app_id,
+        cache_key = get_goo_cache_key_for_listing(
+            listing_hash,
+            all_listing_details,
         )
-
+        goo_value_in_gems = (
+            _get_cached_goo_value(all_goo_details, cache_key)
+            if cache_key is not None
+            else None
+        )
         if app_id in app_ids_with_unknown_goo_value or goo_value_in_gems is None:
-            # NB: This is when the goo value is unknown, despite a correct item type n° used to download goo details.
             if verbose:
                 print(f"[?]\tUnknown goo value for {listing_hash}")
             continue
@@ -623,12 +679,9 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
             * sack_of_gems_price_in_cents
             / num_gems_per_sack_of_gems
         )
-
         current_listing = all_listings[listing_hash]
         ask_in_cents = current_listing["sell_price"]
-
         if ask_in_cents == 0:
-            # NB: The ask cannot be equal to zero. So, we skip the listing because of there must be a bug.
             if verbose:
                 print(
                     f"[!]\tImpossible ask price ({Decimal(ask_in_cents) / 100:.2f}{CURRENCY_SYMBOL}) for {listing_hash}",
@@ -636,17 +689,13 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
             continue
 
         profit_in_cents = goo_value_in_cents - ask_in_cents
-        is_arbitrage = bool(profit_in_cents > 0)
-
-        if is_arbitrage:
-            arbitrage = {
+        if profit_in_cents > 0:
+            arbitrages[listing_hash] = {
                 "profit": profit_in_cents / 100,
                 "ask": Decimal(ask_in_cents) / 100,
                 "goo_amount": goo_value_in_gems,
                 "goo_value": goo_value_in_cents / 100,
             }
-
-            arbitrages[listing_hash] = arbitrage
 
     return arbitrages
 
@@ -703,25 +752,28 @@ def find_app_ids_with_unknown_item_type_for_their_representatives(
     *,
     verbose: bool = True,
 ) -> list[str]:
-    dictionary_of_representative_listing_hashes = (
-        build_dictionary_of_representative_listing_hashes(
-            all_listing_details,
-            listing_details_output_file_name,
-        )
+    all_listing_details = _load_listing_details(
+        all_listing_details,
+        listing_details_output_file_name,
     )
-
     app_ids_with_unreliable_goo_details = []
 
-    for app_id in groups_by_app_id:
-        item_type = find_item_type_for_app_id(
-            app_id,
-            groups_by_app_id=groups_by_app_id,
-            listing_candidates=listing_candidates,
-            all_listing_details=all_listing_details,
-            listing_details_output_file_name=listing_details_output_file_name,
-            dictionary_of_representative_listing_hashes=dictionary_of_representative_listing_hashes,
-        )
-        if item_type is None:
+    for app_id, listing_hashes in groups_by_app_id.items():
+        candidates = [
+            listing_hash
+            for listing_hash in listing_hashes
+            if listing_hash in listing_candidates
+        ]
+        if not candidates:
+            continue
+        if any(
+            get_goo_value_metadata_for_listing(
+                listing_hash,
+                all_listing_details,
+            )
+            is None
+            for listing_hash in candidates
+        ):
             app_ids_with_unreliable_goo_details.append(app_id)
 
     if verbose:
@@ -747,34 +799,39 @@ def download_missing_goo_details(
         goo_details_file_name_for_for_foil_cards = (
             get_goo_details_file_name_for_foil_cards()
         )
-
     if enforced_app_ids_to_process is None:
         enforced_app_ids_to_process = []
 
-    dictionary_of_representative_listing_hashes = (
-        build_dictionary_of_representative_listing_hashes(
-            all_listing_details,
-            listing_details_output_file_name,
-        )
+    all_listing_details = _load_listing_details(
+        all_listing_details,
+        listing_details_output_file_name,
     )
-
     all_goo_details: dict[str, int | None] = load_all_goo_details(
         goo_details_file_name_for_for_foil_cards,
         verbose=verbose,
     )
+    app_ids = set(groups_by_app_id)
+    metadata_by_cache_key: dict[str, GooValueMetadata] = {}
 
-    all_app_ids = set(groups_by_app_id)
-    app_ids_with_unknown_goo_details = {
-        app_id for app_id in all_app_ids if all_goo_details.get(app_id) is None
-    }
+    for listing_hash in listing_candidates:
+        app_id = convert_listing_hash_to_app_id(listing_hash)
+        if app_id not in app_ids:
+            continue
+        metadata = get_goo_value_metadata_for_listing(
+            listing_hash,
+            all_listing_details,
+        )
+        if metadata is None:
+            continue
 
-    eligible_enforced_app_ids_to_process = all_app_ids.intersection(
-        enforced_app_ids_to_process,
-    )
-
-    app_ids_to_process = app_ids_with_unknown_goo_details.union(
-        eligible_enforced_app_ids_to_process,
-    )
+        cache_key = get_goo_cache_key(metadata)
+        is_enforced = app_id in enforced_app_ids_to_process
+        if (
+            not is_enforced
+            and _get_cached_goo_value(all_goo_details, cache_key) is not None
+        ):
+            continue
+        metadata_by_cache_key[cache_key] = metadata
 
     cookie = get_cookie_dict()
     rate_limits = get_rate_limits(
@@ -791,20 +848,20 @@ def download_missing_goo_details(
     rate_limiter = RateLimiter(rate_limits, on_cooldown=save_temporary_data)
     query_count = 0
 
-    for app_id in sorted(app_ids_to_process, key=int):
+    for cache_key in sorted(
+        metadata_by_cache_key,
+        key=lambda key: tuple(int(part) for part in key.split(":")),
+    ):
+        metadata = metadata_by_cache_key[cache_key]
         rate_limiter.before_query()
-        goo_value = download_goo_value_for_app_id(
-            app_id=app_id,
-            groups_by_app_id=groups_by_app_id,
-            listing_candidates=listing_candidates,
-            all_listing_details=all_listing_details,
-            listing_details_output_file_name=listing_details_output_file_name,
-            dictionary_of_representative_listing_hashes=dictionary_of_representative_listing_hashes,
+        goo_value = query_goo_value(
+            app_id=metadata["app_id"],
+            item_type=metadata["item_type"],
+            border_color=metadata["border_color"],
             verbose=verbose,
         )
         query_count += 1
-
-        all_goo_details[app_id] = goo_value
+        all_goo_details[cache_key] = goo_value
 
         if query_count % num_queries_between_save == 0:
             print(f"Saving after {query_count} queries.")
@@ -812,8 +869,6 @@ def download_missing_goo_details(
                 all_goo_details,
                 goo_details_file_name_for_for_foil_cards,
             )
-
-    # Final save
 
     if query_count > 0:
         print(f"Final save after {query_count} queries.")
@@ -875,6 +930,36 @@ def find_representative_listing_hash_for_app_id(
     )
 
 
+def _find_consistent_goo_value_metadata_for_app_id(
+    app_id: str,
+    groups_by_app_id: dict[str, list[str]],
+    listing_candidates: list[str],
+    all_listing_details: dict[str, ListingDetails] | None = None,
+    listing_details_output_file_name: str | None = None,
+) -> GooValueMetadata | None:
+    all_listing_details = _load_listing_details(
+        all_listing_details,
+        listing_details_output_file_name,
+    )
+    metadata_by_cache_key: dict[str, GooValueMetadata] = {}
+
+    for listing_hash in groups_by_app_id.get(app_id, []):
+        if listing_hash not in listing_candidates:
+            continue
+        metadata = get_goo_value_metadata_for_listing(
+            listing_hash,
+            all_listing_details,
+        )
+        if metadata is None:
+            return None
+        metadata_by_cache_key[get_goo_cache_key(metadata)] = metadata
+
+    if len(metadata_by_cache_key) != 1:
+        return None
+
+    return next(iter(metadata_by_cache_key.values()))
+
+
 def find_item_type_for_app_id(
     app_id: str,
     groups_by_app_id: dict[str, list[str]],
@@ -885,35 +970,17 @@ def find_item_type_for_app_id(
     *,
     verbose: bool = False,
 ) -> int | None:
-    if listing_details_output_file_name is None:
-        listing_details_output_file_name = (
-            get_listing_details_output_file_name_for_foil_cards()
-        )
-
-    if all_listing_details is None:
-        all_listing_details = load_all_listing_details(
-            listing_details_output_file_name=listing_details_output_file_name,
-        )
-
-    representative_listing_hash_for_app_id = (
-        find_representative_listing_hash_for_app_id(
-            app_id,
-            groups_by_app_id,
-            listing_candidates,
-            dictionary_of_representative_listing_hashes,
-        )
+    del dictionary_of_representative_listing_hashes
+    metadata = _find_consistent_goo_value_metadata_for_app_id(
+        app_id,
+        groups_by_app_id,
+        listing_candidates,
+        all_listing_details,
+        listing_details_output_file_name,
     )
-
-    try:
-        listing_details = all_listing_details[representative_listing_hash_for_app_id]
-    except KeyError:
-        listing_details = {"item_type_no": None}
-        if verbose:
-            print(
-                f"Unknown item type for listing hash = {representative_listing_hash_for_app_id}",
-            )
-
-    return listing_details["item_type_no"]
+    if verbose and metadata is None:
+        print(f"No unique validated goo metadata for appID {app_id}.")
+    return metadata["item_type"] if metadata is not None else None
 
 
 def download_goo_value_for_app_id(
@@ -926,18 +993,21 @@ def download_goo_value_for_app_id(
     *,
     verbose: bool = True,
 ) -> int | None:
-    item_type = find_item_type_for_app_id(
+    del dictionary_of_representative_listing_hashes
+    metadata = _find_consistent_goo_value_metadata_for_app_id(
         app_id,
         groups_by_app_id,
         listing_candidates,
         all_listing_details,
         listing_details_output_file_name,
-        dictionary_of_representative_listing_hashes,
     )
+    if metadata is None:
+        return None
 
     return query_goo_value(
-        app_id=app_id,
-        item_type=item_type,
+        app_id=metadata["app_id"],
+        item_type=metadata["item_type"],
+        border_color=metadata["border_color"],
         verbose=verbose,
     )
 
