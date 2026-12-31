@@ -12,7 +12,7 @@ import requests
 from requests.exceptions import ConnectionError
 
 from src.api_utils import STEAM_CURRENCY_NUMERIC_CODE, get_rate_limits
-from src.exceptions import MaxConsecutiveFailuresError
+from src.exceptions import MaxConsecutiveFailuresError, UnexpectedResponseError
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.personal_info import get_cookie_dict
@@ -444,8 +444,8 @@ def get_all_listings(
         num_listings_based_on_latest_query = result.get("total_count")
 
         if num_listings_based_on_latest_query is None:
-            # Avoid an infinite loop if the total count cannot be determined.
-            break
+            error_message = "Market search response is missing total_count."
+            raise UnexpectedResponseError(error_message)
 
         if num_listings is not None:
             num_listings = max(num_listings, num_listings_based_on_latest_query)

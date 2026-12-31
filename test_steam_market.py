@@ -536,6 +536,33 @@ class TestMarketArbitrageMethods(unittest.TestCase):
 
         assert flag
 
+    @staticmethod
+    def test_apply_workflow_preserves_offline_mode() -> None:
+        with (
+            mock.patch(
+                "market_arbitrage.get_filtered_badge_data",
+                return_value={},
+            ),
+            mock.patch(
+                "market_arbitrage.load_market_order_data",
+                return_value={},
+            ) as load_mock,
+            mock.patch("market_arbitrage.find_badge_arbitrages", return_value={}),
+            mock.patch("market_arbitrage.print_gem_price_reminder"),
+            mock.patch("market_arbitrage.print_arbitrages"),
+            mock.patch(
+                "market_arbitrage.update_badge_arbitrages_with_latest_market_order_data",
+                return_value={},
+            ) as update_mock,
+        ):
+            market_arbitrage.apply_workflow(
+                retrieve_listings_from_scratch=False,
+                retrieve_market_orders_online=False,
+            )
+
+        assert load_mock.call_args.kwargs["retrieve_market_orders_online"] is False
+        assert update_mock.call_args.kwargs["retrieve_market_orders_online"] is False
+
 
 class TestMarketOrderMethods(unittest.TestCase):
     @staticmethod
@@ -1112,6 +1139,18 @@ class TestCreationTimeUtilsParsingMethods(unittest.TestCase):
         )
 
     @staticmethod
+    def test_determine_whether_a_booster_pack_can_be_crafted_at_exact_time() -> None:
+        current_time = datetime.datetime(2026, 6, 1, 12, 0, tzinfo=datetime.UTC)
+
+        assert (
+            creation_time_utils.determine_whether_a_booster_pack_can_be_crafted(
+                {"next_creation_time": "01 Jun @ 12:00pm"},
+                current_time,
+            )
+            is True
+        )
+
+    @staticmethod
     def test_determine_whether_a_booster_pack_can_be_crafted_new_year_edge() -> None:
         current_time = datetime.datetime(2026, 12, 31, 23, 0, tzinfo=datetime.UTC)
 
@@ -1330,6 +1369,22 @@ class TestPersonalInfoStorageMethods(unittest.TestCase):
             )
 
             assert unchanged == cookie
+
+    @staticmethod
+    def test_update_cookie_adds_allowed_fields_only() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "personal_info.json")
+            updated = personal_info.update_and_save_cookie_to_disk_if_values_changed(
+                {"steamLoginSecure": "old"},
+                {"sessionid": "new", "browserid": "unrelated"},
+                file_name_with_personal_info=file_name,
+            )
+
+            assert updated == {
+                "steamLoginSecure": "old",
+                "sessionid": "new",
+            }
+            assert personal_info.load_steam_cookie_from_disk(file_name) == updated
 
 
 class TestMarketBuzzUtilsMethods(unittest.TestCase):
@@ -2574,7 +2629,7 @@ class TestMarketArbitrageUtilsMethods(unittest.TestCase):
         assert (
             market_arbitrage_utils.determine_whether_an_arbitrage_might_exist(
                 {"sell_price": Decimal("1.00")},
-                user_chosen_price_threshold=Decimal("0.50"),
+                user_chosen_price_threshold_in_euros=Decimal("0.50"),
             )
             is True
         )
@@ -2622,7 +2677,7 @@ class TestMarketArbitrageUtilsMethods(unittest.TestCase):
 
         market_arbitrage_utils.filter_out_badges_with_low_sell_price(
             badge_data,
-            user_chosen_price_threshold=Decimal("0.40"),
+            user_chosen_price_threshold_in_euros=Decimal("0.40"),
             category_name="emoticons",
             verbose=True,
         )
@@ -2630,7 +2685,7 @@ class TestMarketArbitrageUtilsMethods(unittest.TestCase):
         assert (
             market_arbitrage_utils.filter_out_badges_with_low_sell_price(
                 {"4": {"sell_price": Decimal("1.00")}},
-                user_chosen_price_threshold=Decimal("0.95"),
+                user_chosen_price_threshold_in_euros=Decimal("0.95"),
                 verbose=False,
             )
             == {}
@@ -2971,13 +3026,24 @@ class TestMarketGambleUtilsDeepMethods(unittest.TestCase):
         filtered = market_gamble_utils.filter_out_candidates_whose_ask_price_is_below_threshold(
             all_listings,
             item_rarity_patterns,
-            price_threshold_in_cents=Decimal("0.50"),
+            price_threshold_in_cents=Decimal(50),
             gem_price_in_euros=Decimal("0.0004"),
             drop_rate_estimates_for_common_rarity={},
             verbose=False,
         )
 
         assert set(filtered) == {"1-A Booster Pack"}
+
+        filtered = market_gamble_utils.filter_out_candidates_whose_ask_price_is_below_threshold(
+            all_listings,
+            item_rarity_patterns,
+            price_threshold_in_cents=Decimal(200),
+            gem_price_in_euros=Decimal("0.0004"),
+            drop_rate_estimates_for_common_rarity={},
+            verbose=False,
+        )
+
+        assert filtered == {}
 
         filtered = market_gamble_utils.filter_out_candidates_whose_ask_price_is_below_threshold(
             all_listings,
@@ -3142,7 +3208,7 @@ class TestFreeGamesWithTradingCardsDeepMethods(unittest.TestCase):
             assert free_games_with_trading_cards.download_free_apps(
                 method="price",
                 verbose=False,
-            ) == {1}
+            ) == {"1"}
 
     @staticmethod
     def test_download_free_apps_genre_and_tag_methods() -> None:
@@ -3184,7 +3250,7 @@ class TestFreeGamesWithTradingCardsDeepMethods(unittest.TestCase):
             mock.patch(
                 "src.free_games_with_trading_cards.download_free_apps",
                 side_effect=lambda method, **_kwargs: (
-                    {"1"} if method == "price" else {"2"}
+                    {1} if method == "price" else {"2"}
                 ),
             ) as download_mock,
             mock.patch(
@@ -3635,6 +3701,10 @@ class TestMarketListingDeepMethods(unittest.TestCase):
     @staticmethod
     def test_fix_app_name_for_url_query() -> None:
         assert market_listing.fix_app_name_for_url_query("A%B:C") == "A%25B%3AC"
+        assert (
+            market_listing.fix_app_name_for_url_query("A#B?C%D:E")
+            == "A%23B%3FC%25D%3AE"
+        )
 
     @staticmethod
     def test_parse_item_type_no_from_script_missing_markers() -> None:
@@ -4322,6 +4392,18 @@ class TestMarketSearchDeepMethods(unittest.TestCase):
         )
 
         assert market_search.parse_search_results_from_html(html_doc) == (None, [])
+
+    @staticmethod
+    def test_get_all_listings_rejects_missing_total_count() -> None:
+        with (
+            mock.patch("src.market_search.get_cookie_dict", return_value={}),
+            mock.patch(
+                "src.market_search.fetch_search_route",
+                return_value=({"total_count": None, "results": []}, {}, 200),
+            ),
+            pytest.raises(UnexpectedResponseError, match="total_count"),
+        ):
+            market_search.get_all_listings()
 
     @staticmethod
     def test_parse_price_text_to_cents_without_digits() -> None:
