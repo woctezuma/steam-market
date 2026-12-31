@@ -107,17 +107,12 @@ def get_item_type_no_for_trading_cards(
     return metadata["item_type"] if metadata is not None else None
 
 
-def get_border_color_no_for_trading_cards(*, is_foil: bool = False) -> int:
-    return 1 if is_foil else 0
-
-
 def get_steam_goo_value_parameters(
     app_id: str,
     item_type: int | None = None,
     listing_hash: str | None = None,
     *,
     border_color: int | None = None,
-    is_foil: bool | None = None,
     all_listing_details: dict[str, ListingDetails] | None = None,
     verbose: bool = True,
 ) -> dict[str, str | int | None]:
@@ -136,9 +131,6 @@ def get_steam_goo_value_parameters(
             return {"appid": app_id, "item_type": None, "border_color": None}
         item_type = metadata["item_type"]
         border_color = metadata["border_color"]
-
-    if border_color is None and is_foil is not None:
-        border_color = get_border_color_no_for_trading_cards(is_foil=is_foil)
 
     return {
         "appid": app_id,
@@ -393,9 +385,10 @@ def filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
     goo_details_file_name_for_for_foil_cards: str | None = None,
     *,
     all_listing_details: dict[str, ListingDetails] | None = None,
+    force_refresh: bool = False,
     verbose: bool = True,
 ) -> list[str]:
-    if all_listing_details is None:
+    if force_refresh or all_listing_details is None:
         return list(filtered_cheapest_listing_hashes)
 
     if goo_details_file_name_for_for_foil_cards is None:
@@ -445,46 +438,6 @@ def propagate_filter_to_representative_listing_hashes(
     ]
 
 
-def try_again_to_download_item_type(
-    app_ids_with_unreliable_goo_details: list[str],
-    filtered_representative_listing_hashes: list[str],
-    listing_details_output_file_name: str,
-) -> None:
-    listing_hashes_to_process = [
-        listing_hash
-        for listing_hash in filtered_representative_listing_hashes
-        if convert_listing_hash_to_app_id(listing_hash)
-        in app_ids_with_unreliable_goo_details
-    ]
-
-    update_all_listing_details(
-        listing_hashes=listing_hashes_to_process,
-        listing_details_output_file_name=listing_details_output_file_name,
-    )
-
-
-def try_again_to_download_goo_value(
-    app_ids_with_unknown_goo_value: list[str],
-    filtered_representative_listing_hashes: list[str],
-    groups_by_app_id: dict[str, list[str]],
-) -> None:
-    filtered_representative_app_ids = [
-        convert_listing_hash_to_app_id(listing_hash)
-        for listing_hash in filtered_representative_listing_hashes
-    ]
-    app_ids_to_process = list(
-        set(app_ids_with_unknown_goo_value).intersection(
-            filtered_representative_app_ids,
-        ),
-    )
-
-    download_missing_goo_details(
-        groups_by_app_id=groups_by_app_id,
-        listing_candidates=filtered_representative_listing_hashes,
-        enforced_app_ids_to_process=app_ids_to_process,
-    )
-
-
 def get_minimal_ask_price_in_euros_on_steam_market() -> Decimal:
     return Decimal("0.03")  # in euros
 
@@ -519,21 +472,23 @@ def compute_unrewarding_threshold_in_gems(
 
 def discard_necessarily_unrewarding_app_ids(
     all_goo_details: dict[str, int | None],
-    app_ids_with_unreliable_goo_details: list[str] | None = None,
-    app_ids_with_unknown_goo_value: list[str] | None = None,
+    listing_hashes_with_unreliable_goo_details: list[str] | None = None,
+    listing_hashes_with_unknown_goo_value: list[str] | None = None,
     sack_of_gems_price_in_euros: Decimal | None = None,
     *,
     retrieve_gem_price_from_scratch: bool = False,
     verbose: bool = True,
 ) -> list[str]:
-    if app_ids_with_unreliable_goo_details is None:
-        app_ids_with_unreliable_goo_details = []
-    if app_ids_with_unknown_goo_value is None:
-        app_ids_with_unknown_goo_value = []
+    if listing_hashes_with_unreliable_goo_details is None:
+        listing_hashes_with_unreliable_goo_details = []
+    if listing_hashes_with_unknown_goo_value is None:
+        listing_hashes_with_unknown_goo_value = []
 
-    app_ids_to_omit = set(
-        app_ids_with_unreliable_goo_details + app_ids_with_unknown_goo_value,
-    )
+    app_ids_to_omit = {
+        convert_listing_hash_to_app_id(listing_hash)
+        for listing_hash in listing_hashes_with_unreliable_goo_details
+        + listing_hashes_with_unknown_goo_value
+    }
     unrewarding_threshold_in_gems = compute_unrewarding_threshold_in_gems(
         sack_of_gems_price_in_euros=sack_of_gems_price_in_euros,
         retrieve_gem_price_from_scratch=retrieve_gem_price_from_scratch,
@@ -580,7 +535,7 @@ def safe_read_from_dict(
 
 def find_listing_hashes_with_unknown_goo_value(
     listing_candidates: list[str],
-    app_ids_with_unreliable_goo_details: list[str],
+    listing_hashes_with_unreliable_goo_details: list[str],
     all_goo_details: dict[str, int | None],
     *,
     all_listing_details: dict[str, ListingDetails] | None = None,
@@ -589,11 +544,11 @@ def find_listing_hashes_with_unknown_goo_value(
     if all_listing_details is None:
         all_listing_details = {}
 
-    app_ids_with_unknown_goo_value = []
+    unreliable_listing_hashes = set(listing_hashes_with_unreliable_goo_details)
+    listing_hashes_with_unknown_goo_value = []
 
     for listing_hash in listing_candidates:
-        app_id = convert_listing_hash_to_app_id(listing_hash)
-        if app_id in app_ids_with_unreliable_goo_details:
+        if listing_hash in unreliable_listing_hashes:
             continue
 
         cache_key = get_goo_cache_key_for_listing(
@@ -605,22 +560,22 @@ def find_listing_hashes_with_unknown_goo_value(
             if cache_key is not None
             else None
         )
-        if goo_value is None and app_id not in app_ids_with_unknown_goo_value:
-            app_ids_with_unknown_goo_value.append(app_id)
+        if goo_value is None:
+            listing_hashes_with_unknown_goo_value.append(listing_hash)
 
     if verbose:
         print(
-            f"Unknown goo values for:\n{app_ids_with_unknown_goo_value}\nTotal: {len(app_ids_with_unknown_goo_value)} appIDs with unknown goo value.",
+            f"Unknown goo values for:\n{listing_hashes_with_unknown_goo_value}\nTotal: {len(listing_hashes_with_unknown_goo_value)} listings with unknown goo value.",
         )
 
-    return app_ids_with_unknown_goo_value
+    return listing_hashes_with_unknown_goo_value
 
 
 def determine_whether_an_arbitrage_might_exist_for_foil_cards(
     eligible_listing_hashes: list[str],
     all_goo_details: dict[str, int | None],
-    app_ids_with_unreliable_goo_details: list[str] | None = None,
-    app_ids_with_unknown_goo_value: list[str] | None = None,
+    listing_hashes_with_unreliable_goo_details: list[str] | None = None,
+    listing_hashes_with_unknown_goo_value: list[str] | None = None,
     all_listings: dict[str, dict] | None = None,
     listing_output_file_name: str | None = None,
     sack_of_gems_price_in_euros: Decimal | None = None,
@@ -644,18 +599,19 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
 
     if all_listing_details is None:
         all_listing_details = {}
-    if app_ids_with_unreliable_goo_details is None:
-        app_ids_with_unreliable_goo_details = []
-    if app_ids_with_unknown_goo_value is None:
-        app_ids_with_unknown_goo_value = []
+    if listing_hashes_with_unreliable_goo_details is None:
+        listing_hashes_with_unreliable_goo_details = []
+    if listing_hashes_with_unknown_goo_value is None:
+        listing_hashes_with_unknown_goo_value = []
 
+    unreliable_listing_hashes = set(listing_hashes_with_unreliable_goo_details)
+    unknown_value_listing_hashes = set(listing_hashes_with_unknown_goo_value)
     num_gems_per_sack_of_gems = get_num_gems_per_sack_of_gems()
     sack_of_gems_price_in_cents = 100 * sack_of_gems_price_in_euros
     arbitrages = {}
 
     for listing_hash in eligible_listing_hashes:
-        app_id = convert_listing_hash_to_app_id(listing_hash)
-        if app_id in app_ids_with_unreliable_goo_details:
+        if listing_hash in unreliable_listing_hashes:
             if verbose:
                 print(f"[X]\tUnreliable goo details for {listing_hash}")
             continue
@@ -669,7 +625,7 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
             if cache_key is not None
             else None
         )
-        if app_id in app_ids_with_unknown_goo_value or goo_value_in_gems is None:
+        if listing_hash in unknown_value_listing_hashes or goo_value_in_gems is None:
             if verbose:
                 print(f"[?]\tUnknown goo value for {listing_hash}")
             continue
@@ -744,8 +700,7 @@ def print_arbitrages_for_foil_cards(
         )
 
 
-def find_app_ids_with_unknown_item_type_for_their_representatives(
-    groups_by_app_id: dict[str, list[str]],
+def find_listing_hashes_with_unknown_item_type(
     listing_candidates: list[str],
     all_listing_details: dict[str, ListingDetails] | None = None,
     listing_details_output_file_name: str | None = None,
@@ -756,32 +711,22 @@ def find_app_ids_with_unknown_item_type_for_their_representatives(
         all_listing_details,
         listing_details_output_file_name,
     )
-    app_ids_with_unreliable_goo_details = []
-
-    for app_id, listing_hashes in groups_by_app_id.items():
-        candidates = [
-            listing_hash
-            for listing_hash in listing_hashes
-            if listing_hash in listing_candidates
-        ]
-        if not candidates:
-            continue
-        if any(
-            get_goo_value_metadata_for_listing(
-                listing_hash,
-                all_listing_details,
-            )
-            is None
-            for listing_hash in candidates
-        ):
-            app_ids_with_unreliable_goo_details.append(app_id)
+    listing_hashes_with_unreliable_goo_details = [
+        listing_hash
+        for listing_hash in listing_candidates
+        if get_goo_value_metadata_for_listing(
+            listing_hash,
+            all_listing_details,
+        )
+        is None
+    ]
 
     if verbose:
         print(
-            f"Unknown item types for:\n{app_ids_with_unreliable_goo_details}\nTotal: {len(app_ids_with_unreliable_goo_details)} appIDs with unknown item type for their representative listing hashes.",
+            f"Unknown item types for:\n{listing_hashes_with_unreliable_goo_details}\nTotal: {len(listing_hashes_with_unreliable_goo_details)} listings with unknown item type.",
         )
 
-    return app_ids_with_unreliable_goo_details
+    return listing_hashes_with_unreliable_goo_details
 
 
 def download_missing_goo_details(
@@ -793,6 +738,7 @@ def download_missing_goo_details(
     enforced_app_ids_to_process: list[str] | None = None,
     num_queries_between_save: int = 100,
     *,
+    force_refresh: bool = False,
     verbose: bool = True,
 ) -> dict[str, int | None]:
     if goo_details_file_name_for_for_foil_cards is None:
@@ -825,7 +771,7 @@ def download_missing_goo_details(
             continue
 
         cache_key = get_goo_cache_key(metadata)
-        is_enforced = app_id in enforced_app_ids_to_process
+        is_enforced = force_refresh or app_id in enforced_app_ids_to_process
         if (
             not is_enforced
             and _get_cached_goo_value(all_goo_details, cache_key) is not None

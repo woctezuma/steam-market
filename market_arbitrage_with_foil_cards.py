@@ -9,23 +9,17 @@ from decimal import Decimal
 from typing import Final
 
 from src.market_foil_utils import (
-    build_dictionary_of_representative_listing_hashes,
     determine_whether_an_arbitrage_might_exist_for_foil_cards,
     discard_necessarily_unrewarding_app_ids,
     download_missing_goo_details,
     filter_listings_with_arbitrary_price_threshold,
     filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id,
-    find_app_ids_with_unknown_item_type_for_their_representatives,
-    find_cheapest_listing_hashes,
     find_eligible_listing_hashes,
     find_listing_hashes_with_unknown_goo_value,
-    find_representative_listing_hashes,
+    find_listing_hashes_with_unknown_item_type,
     get_listings_for_foil_cards,
     group_listing_hashes_by_app_id,
     print_arbitrages_for_foil_cards,
-    propagate_filter_to_representative_listing_hashes,
-    try_again_to_download_goo_value,
-    try_again_to_download_item_type,
 )
 from src.market_listing import get_item_nameid_batch, load_all_listing_details
 from src.sack_of_gems import load_sack_of_gems_price
@@ -37,6 +31,7 @@ from src.utils import (
 
 DEFAULT_RETRIEVE_LISTINGS_FROM_SCRATCH: Final[bool] = True
 DEFAULT_RETRIEVE_GEM_PRICE_FROM_SCRATCH: Final[bool] = True
+DEFAULT_REFRESH_GOO_DATA: Final[bool] = False
 DEFAULT_VERBOSE: Final[bool] = True
 
 
@@ -47,6 +42,7 @@ def apply_workflow_for_foil_cards(
     retrieve_gem_price_from_scratch: bool = DEFAULT_RETRIEVE_GEM_PRICE_FROM_SCRATCH,
     enforced_sack_of_gems_price: Decimal | None = None,  # price in euros
     start_index: int = 0,
+    refresh_goo_data: bool = DEFAULT_REFRESH_GOO_DATA,
     verbose: bool = DEFAULT_VERBOSE,
 ) -> bool:
     listing_output_file_name = get_listing_output_file_name_for_foil_cards()
@@ -73,52 +69,21 @@ def apply_workflow_for_foil_cards(
         verbose=verbose,
     )
 
-    # Find the cheapest listing in each group
-
-    cheapest_listing_hashes = find_cheapest_listing_hashes(
-        all_listings,
-        groups_by_app_id,
-    )
-
-    # Find the representative listing in each group
-
-    # For retro-compatibility, we try to use representative for which we previously downloaded item name ids
-    dictionary_of_representative_listing_hashes = (
-        build_dictionary_of_representative_listing_hashes(
-            listing_details_output_file_name=listing_details_output_file_name,
-        )
-    )
-
-    representative_listing_hashes = find_representative_listing_hashes(
-        groups_by_app_id,
-        dictionary_of_representative_listing_hashes,
-    )
-
     # List eligible listing hashes (positive ask volume, and positive ask price)
 
     eligible_listing_hashes = find_eligible_listing_hashes(all_listings)
-
-    # Filter listings with an arbitrary price threshold
-    # NB: This is only useful to speed up the pre-retrieval below, by focusing on the most interesting listings.
-
-    filtered_cheapest_listing_hashes = filter_listings_with_arbitrary_price_threshold(
+    eligible_listing_hashes = filter_listings_with_arbitrary_price_threshold(
         all_listings=all_listings,
-        listing_hashes_to_filter_from=cheapest_listing_hashes,
+        listing_hashes_to_filter_from=eligible_listing_hashes,
         price_threshold_in_cents=price_threshold_in_cents_for_a_foil_card,
         verbose=verbose,
-    )
-
-    filtered_representative_listing_hashes = (
-        propagate_filter_to_representative_listing_hashes(
-            listing_hashes_to_propagate_to=representative_listing_hashes,
-            listing_hashes_to_propagate_from=filtered_cheapest_listing_hashes,
-        )
     )
 
     get_item_nameid_batch(
         eligible_listing_hashes,
         listing_details_output_file_name=listing_details_output_file_name,
         require_goo_metadata=True,
+        force_goo_metadata_refresh=refresh_goo_data,
     )
 
     if enforced_sack_of_gems_price is None:
@@ -129,13 +94,17 @@ def apply_workflow_for_foil_cards(
     else:
         sack_of_gems_price_in_euros = enforced_sack_of_gems_price
 
-    all_listing_details = load_all_listing_details(
-        listing_details_output_file_name=listing_details_output_file_name,
-    )
+    try:
+        all_listing_details = load_all_listing_details(
+            listing_details_output_file_name=listing_details_output_file_name,
+        )
+    except FileNotFoundError:
+        all_listing_details = {}
     filtered_goo_listing_hashes = filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
         eligible_listing_hashes,
         goo_details_file_name_for_for_foil_cards=goo_details_file_name_for_for_foil_cards,
         all_listing_details=all_listing_details,
+        force_refresh=refresh_goo_data,
         verbose=verbose,
     )
     all_goo_details = download_missing_goo_details(
@@ -144,41 +113,25 @@ def apply_workflow_for_foil_cards(
         all_listing_details=all_listing_details,
         listing_details_output_file_name=listing_details_output_file_name,
         goo_details_file_name_for_for_foil_cards=goo_details_file_name_for_for_foil_cards,
+        force_refresh=refresh_goo_data,
         verbose=verbose,
     )
 
-    app_ids_with_unreliable_goo_details = (
-        find_app_ids_with_unknown_item_type_for_their_representatives(
-            groups_by_app_id=groups_by_app_id,
+    listing_hashes_with_unreliable_goo_details = (
+        find_listing_hashes_with_unknown_item_type(
             listing_candidates=eligible_listing_hashes,
             all_listing_details=all_listing_details,
             listing_details_output_file_name=listing_details_output_file_name,
             verbose=verbose,
         )
     )
-    app_ids_with_unknown_goo_value = find_listing_hashes_with_unknown_goo_value(
+    listing_hashes_with_unknown_goo_value = find_listing_hashes_with_unknown_goo_value(
         listing_candidates=eligible_listing_hashes,
-        app_ids_with_unreliable_goo_details=app_ids_with_unreliable_goo_details,
+        listing_hashes_with_unreliable_goo_details=listing_hashes_with_unreliable_goo_details,
         all_goo_details=all_goo_details,
         all_listing_details=all_listing_details,
         verbose=verbose,
     )
-
-    try_again_to_find_item_type = False
-    if try_again_to_find_item_type:
-        try_again_to_download_item_type(
-            app_ids_with_unreliable_goo_details,
-            filtered_representative_listing_hashes,
-            listing_details_output_file_name,
-        )
-
-    try_again_to_find_goo_value = False
-    if try_again_to_find_goo_value:
-        try_again_to_download_goo_value(
-            app_ids_with_unknown_goo_value,
-            filtered_representative_listing_hashes,
-            groups_by_app_id,
-        )
 
     # Solely for information purpose, count the number of potentially rewarding appIDs.
     #
@@ -190,8 +143,8 @@ def apply_workflow_for_foil_cards(
 
     discard_necessarily_unrewarding_app_ids(
         all_goo_details=all_goo_details,
-        app_ids_with_unreliable_goo_details=app_ids_with_unreliable_goo_details,
-        app_ids_with_unknown_goo_value=app_ids_with_unknown_goo_value,
+        listing_hashes_with_unreliable_goo_details=listing_hashes_with_unreliable_goo_details,
+        listing_hashes_with_unknown_goo_value=listing_hashes_with_unknown_goo_value,
         sack_of_gems_price_in_euros=sack_of_gems_price_in_euros,
         retrieve_gem_price_from_scratch=retrieve_gem_price_from_scratch,
         verbose=verbose,
@@ -202,8 +155,8 @@ def apply_workflow_for_foil_cards(
     arbitrages = determine_whether_an_arbitrage_might_exist_for_foil_cards(
         eligible_listing_hashes,
         all_goo_details=all_goo_details,
-        app_ids_with_unreliable_goo_details=app_ids_with_unreliable_goo_details,
-        app_ids_with_unknown_goo_value=app_ids_with_unknown_goo_value,
+        listing_hashes_with_unreliable_goo_details=listing_hashes_with_unreliable_goo_details,
+        listing_hashes_with_unknown_goo_value=listing_hashes_with_unknown_goo_value,
         all_listings=all_listings,
         listing_output_file_name=listing_output_file_name,
         sack_of_gems_price_in_euros=sack_of_gems_price_in_euros,
@@ -253,6 +206,12 @@ def build_argument_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="to resume the update in case of wrong status code",
+    )
+    parser.add_argument(
+        "--refresh-goo-data",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_REFRESH_GOO_DATA,
+        help="refresh valid listing metadata and cached goo values",
     )
     parser.add_argument(
         "--verbose",

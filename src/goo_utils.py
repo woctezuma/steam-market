@@ -2,13 +2,13 @@ import ast
 import json
 import re
 from typing import Any, TypeGuard
+from urllib.parse import unquote
 
 from bs4 import BeautifulSoup
 
 from src.market_types import GooValueMetadata, ListingDetails
 from src.utils import (
     convert_listing_hash_to_app_id,
-    iter_json_values,
     parse_ssr_query_data,
 )
 
@@ -20,6 +20,29 @@ _GOO_VALUE_LINK_PATTERN = re.compile(
     r"(?P<item_type>\d+)\s*,\s*"
     r"(?P<border_color>\d+)\s*\)\s*;?",
 )
+
+_IDENTITY_FIELD_MAP = {
+    "appid": "app_id",
+    "market_hash_name": "market_hash_name",
+    "classid": "class_id",
+    "instanceid": "instance_id",
+    "contextid": "context_id",
+    "assetid": "asset_id",
+}
+_IDENTITY_FIELDS = (
+    "market_hash_name",
+    "class_id",
+    "instance_id",
+    "context_id",
+    "asset_id",
+)
+_PLACEHOLDERS = {
+    "market_hash_name": {"%market_hash_name%"},
+    "class_id": {"%classid%"},
+    "instance_id": {"%instanceid%"},
+    "context_id": {"%contextid%"},
+    "asset_id": {"%assetid%"},
+}
 
 
 def _is_app_id(value: Any) -> TypeGuard[str]:
@@ -38,6 +61,30 @@ def is_valid_goo_value(value: Any) -> TypeGuard[int]:
     return type(value) is int and value >= 0
 
 
+def _identity_text(value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+    elif isinstance(value, int):
+        text = str(value)
+    else:
+        return None
+    return text or None
+
+
+def _is_placeholder(field: str, value: str) -> bool:
+    return value in _PLACEHOLDERS.get(field, set())
+
+
+def _is_valid_identity(field: str, value: str) -> bool:
+    return _is_app_id(value) or _is_placeholder(field, value)
+
+
+def _same_listing_hash(left: str, right: str) -> bool:
+    return left == right or unquote(left) == unquote(right)
+
+
 def validate_goo_value_metadata(value: Any) -> GooValueMetadata | None:
     if not isinstance(value, dict):
         return None
@@ -52,11 +99,32 @@ def validate_goo_value_metadata(value: Any) -> GooValueMetadata | None:
     ):
         return None
 
-    return {
+    identity_values: dict[str, str] = {}
+    for field in _IDENTITY_FIELDS:
+        raw_value = value.get(field)
+        if raw_value is None:
+            continue
+        normalized = _identity_text(raw_value)
+        if normalized is None:
+            return None
+        identity_values[field] = normalized
+
+    metadata: GooValueMetadata = {
         "app_id": app_id,
         "item_type": item_type,
         "border_color": border_color,
     }
+    if "market_hash_name" in identity_values:
+        metadata["market_hash_name"] = identity_values["market_hash_name"]
+    if "class_id" in identity_values:
+        metadata["class_id"] = identity_values["class_id"]
+    if "instance_id" in identity_values:
+        metadata["instance_id"] = identity_values["instance_id"]
+    if "context_id" in identity_values:
+        metadata["context_id"] = identity_values["context_id"]
+    if "asset_id" in identity_values:
+        metadata["asset_id"] = identity_values["asset_id"]
+    return metadata
 
 
 def parse_goo_value_action(
@@ -73,7 +141,10 @@ def parse_goo_value_action(
 
     context_id = match.group("context_id").strip().strip("'\"")
     asset_id = match.group("asset_id").strip().strip("'\"")
-    if not context_id or not asset_id:
+    if not _is_valid_identity("context_id", context_id) or not _is_valid_identity(
+        "asset_id",
+        asset_id,
+    ):
         return None
 
     metadata = validate_goo_value_metadata(
@@ -81,6 +152,8 @@ def parse_goo_value_action(
             "app_id": match.group("app_id"),
             "item_type": int(match.group("item_type")),
             "border_color": int(match.group("border_color")),
+            "context_id": context_id,
+            "asset_id": asset_id,
         },
     )
     if metadata is None:
@@ -91,11 +164,16 @@ def parse_goo_value_action(
     return metadata
 
 
-def _metadata_identity(metadata: GooValueMetadata) -> tuple[str, int, int]:
+def _metadata_identity(
+    metadata: GooValueMetadata,
+) -> tuple[str, int, int, str | None, str | None, str | None]:
     return (
         metadata["app_id"],
         metadata["item_type"],
         metadata["border_color"],
+        metadata.get("market_hash_name"),
+        metadata.get("class_id"),
+        metadata.get("instance_id"),
     )
 
 
@@ -113,37 +191,142 @@ def _unique_metadata(
     return first
 
 
+def _merge_identity(
+    metadata: GooValueMetadata,
+    identity: dict[str, str],
+) -> GooValueMetadata | None:
+    merged: dict[str, Any] = dict(metadata)
+    for field, value in identity.items():
+        existing = merged.get(field)
+        if existing is not None and existing != value:
+            placeholder = _is_placeholder(field, str(existing)) or _is_placeholder(
+                field,
+                value,
+            )
+            if not placeholder:
+                return None
+            if not _is_placeholder(field, str(existing)):
+                continue
+        merged[field] = value
+    return validate_goo_value_metadata(merged)
+
+
 def parse_goo_value_metadata_from_node(
     node: Any,
     *,
     expected_app_id: str | None = None,
+    expected_listing_hash: str | None = None,
 ) -> GooValueMetadata | None:
     candidates: list[GooValueMetadata] = []
     invalid_action = False
 
-    for value in iter_json_values(node):
-        if not isinstance(value, dict):
-            continue
-        owner_actions = value.get("owner_actions")
-        if not isinstance(owner_actions, list):
-            continue
+    def walk(
+        value: Any,
+        identity: dict[str, str],
+        asset_path: list[str] | None,
+    ) -> None:
+        nonlocal invalid_action
 
-        for action in owner_actions:
-            if not isinstance(action, dict):
-                invalid_action = True
-                continue
-            link = action.get("link")
-            if not isinstance(link, str) or "GetGooValue" not in link:
-                continue
-            metadata = parse_goo_value_action(
-                link,
-                expected_app_id=expected_app_id,
-            )
-            if metadata is None:
+        if isinstance(value, list):
+            for item in value:
+                walk(item, identity, None)
+            return
+        if not isinstance(value, dict):
+            return
+
+        current_identity = dict(identity)
+        captures_identity = "owner_actions" in value or asset_path is not None
+        if captures_identity:
+            for source_field, target_field in _IDENTITY_FIELD_MAP.items():
+                if source_field not in value:
+                    continue
+                normalized = _identity_text(value[source_field])
+                if normalized is None:
+                    invalid_action = True
+                    continue
+                if target_field in {
+                    "app_id",
+                    "context_id",
+                    "asset_id",
+                } and not _is_valid_identity(
+                    target_field,
+                    normalized,
+                ):
+                    invalid_action = True
+                    continue
+                previous = current_identity.get(target_field)
+                if previous is not None and previous != normalized:
+                    invalid_action = True
+                else:
+                    current_identity[target_field] = normalized
+
+        if asset_path is not None and "owner_actions" in value and len(asset_path) >= 3:
+            path_identity = {
+                "app_id": asset_path[-3],
+                "context_id": asset_path[-2],
+                "asset_id": asset_path[-1],
+            }
+            for field, path_value in path_identity.items():
+                if not _is_valid_identity(field, path_value):
+                    invalid_action = True
+                    continue
+                previous = current_identity.get(field)
+                if previous is not None and previous != path_value:
+                    invalid_action = True
+                else:
+                    current_identity[field] = path_value
+
+        if "owner_actions" in value:
+            owner_actions = value["owner_actions"]
+            if not isinstance(owner_actions, list):
                 invalid_action = True
             else:
-                candidates.append(metadata)
+                for action in owner_actions:
+                    if not isinstance(action, dict):
+                        invalid_action = True
+                        continue
+                    link = action.get("link")
+                    if not isinstance(link, str) or "GetGooValue" not in link:
+                        continue
+                    metadata = parse_goo_value_action(
+                        link,
+                        expected_app_id=expected_app_id,
+                    )
+                    if metadata is None:
+                        invalid_action = True
+                        continue
+                    merged = _merge_identity(metadata, current_identity)
+                    if merged is None:
+                        invalid_action = True
+                        continue
+                    market_hash_name = merged.get("market_hash_name")
+                    if (
+                        expected_listing_hash is not None
+                        and market_hash_name is not None
+                        and not _same_listing_hash(
+                            market_hash_name,
+                            expected_listing_hash,
+                        )
+                    ):
+                        invalid_action = True
+                        continue
+                    candidates.append(merged)
 
+        for key, child in value.items():
+            if key == "owner_actions":
+                continue
+            if key == "assets" and isinstance(child, dict):
+                walk(child, current_identity, [])
+            elif (
+                asset_path is not None
+                and len(asset_path) < 3
+                and isinstance(child, dict)
+            ):
+                walk(child, current_identity, [*asset_path, str(key)])
+            else:
+                walk(child, current_identity, None)
+
+    walk(node, {}, None)
     if invalid_action:
         return None
 
@@ -154,6 +337,7 @@ def parse_goo_value_metadata_from_script(
     script: str,
     *,
     expected_app_id: str | None = None,
+    expected_listing_hash: str | None = None,
 ) -> GooValueMetadata | None:
     start_marker = "var g_rgAssets ="
     end_marker = "var g_rgListingInfo ="
@@ -176,6 +360,7 @@ def parse_goo_value_metadata_from_script(
     return parse_goo_value_metadata_from_node(
         assets,
         expected_app_id=expected_app_id,
+        expected_listing_hash=expected_listing_hash,
     )
 
 
@@ -183,6 +368,7 @@ def parse_goo_value_metadata_from_ssr(
     html_doc: str,
     *,
     expected_app_id: str | None = None,
+    expected_listing_hash: str | None = None,
 ) -> GooValueMetadata | None:
     query_data = parse_ssr_query_data(html_doc)
     if query_data is None:
@@ -191,6 +377,7 @@ def parse_goo_value_metadata_from_ssr(
     return parse_goo_value_metadata_from_node(
         query_data,
         expected_app_id=expected_app_id,
+        expected_listing_hash=expected_listing_hash,
     )
 
 
@@ -198,6 +385,7 @@ def parse_goo_value_metadata_from_html(
     html_doc: str,
     *,
     expected_app_id: str | None = None,
+    expected_listing_hash: str | None = None,
 ) -> GooValueMetadata | None:
     soup = BeautifulSoup(html_doc, "html.parser")
     candidates: list[GooValueMetadata] = []
@@ -212,6 +400,7 @@ def parse_goo_value_metadata_from_html(
         metadata = parse_goo_value_metadata_from_script(
             script_text,
             expected_app_id=expected_app_id,
+            expected_listing_hash=expected_listing_hash,
         )
         if metadata is None:
             legacy_invalid = True
@@ -226,6 +415,7 @@ def parse_goo_value_metadata_from_html(
         metadata = parse_goo_value_metadata_from_node(
             query_data,
             expected_app_id=expected_app_id,
+            expected_listing_hash=expected_listing_hash,
         )
         if metadata is None:
             return None
@@ -244,15 +434,44 @@ def get_goo_value_metadata_from_listing_details(
         return None
 
     expected_app_id = convert_listing_hash_to_app_id(listing_hash)
-    metadata = validate_goo_value_metadata(
-        {
-            "app_id": listing_details.get("goo_app_id"),
-            "item_type": listing_details.get("item_type_no"),
-            "border_color": listing_details.get("border_color_no"),
-        },
-    )
+    raw_metadata: dict[str, Any] = {
+        "app_id": listing_details.get("goo_app_id"),
+        "item_type": listing_details.get("item_type_no"),
+        "border_color": listing_details.get("border_color_no"),
+    }
+    for field in _IDENTITY_FIELDS:
+        value = listing_details.get(field)
+        if value is not None:
+            raw_metadata[field] = value
+
+    metadata = validate_goo_value_metadata(raw_metadata)
     if metadata is None or metadata["app_id"] != expected_app_id:
         return None
+
+    market_hash_name = metadata.get("market_hash_name")
+    if market_hash_name is not None and not _same_listing_hash(
+        market_hash_name,
+        listing_hash,
+    ):
+        return None
+
+    class_id = metadata.get("class_id")
+    instance_id = metadata.get("instance_id")
+    if (class_id is None) != (instance_id is None):
+        return None
+    context_id = metadata.get("context_id")
+    asset_id = metadata.get("asset_id")
+    if (context_id is None) != (asset_id is None):
+        return None
+
+    for field in _IDENTITY_FIELDS:
+        value = metadata.get(field)
+        if not isinstance(value, str):
+            continue
+        if _is_placeholder(field, value):
+            return None
+        if field in {"context_id", "asset_id"} and not _is_app_id(value):
+            return None
 
     return metadata
 

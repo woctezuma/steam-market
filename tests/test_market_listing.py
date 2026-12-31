@@ -129,7 +129,10 @@ class TestMarketListingDeepMethods(unittest.TestCase):
 
         assert market_listing.parse_item_type_no_from_script(script) is None
 
-        assets["753"]["6"]["124"]["owner_actions"][0]["link"] = link_123
+        assets["753"]["6"]["124"]["owner_actions"][0]["link"] = link_124.replace(
+            ", 4,",
+            ", 3,",
+        )
         script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
 
         assert market_listing.parse_item_type_no_from_script(script) == 3
@@ -480,3 +483,53 @@ class TestMarketListingDeepMethods(unittest.TestCase):
             listing_hashes=[],
             listing_hashes_to_forcefully_process=["1-A"],
         )
+
+
+def test_force_goo_metadata_refresh_reprocesses_valid_cached_details() -> None:
+    listing_hash = "1-A"
+    cached_details = {
+        listing_hash: {
+            "item_nameid": 1,
+            "is_marketable": True,
+            "item_type_no": 15,
+            "goo_app_id": "1",
+            "border_color_no": 1,
+        },
+    }
+    refreshed_details = {
+        listing_hash: {
+            "item_nameid": 2,
+            "is_marketable": True,
+            "item_type_no": 15,
+            "goo_app_id": "1",
+            "border_color_no": 1,
+        },
+    }
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        file_name = str(Path(tmp_dir) / "listing_details.json")
+        json_utils.save_json(cached_details, file_name)
+
+        with mock.patch(
+            "src.market_listing.update_all_listing_details",
+            return_value=refreshed_details,
+        ) as update_mock:
+            cached = market_listing.get_item_nameid_batch(
+                [listing_hash],
+                listing_details_output_file_name=file_name,
+                require_goo_metadata=True,
+            )
+            update_mock.assert_not_called()
+
+            refreshed = market_listing.get_item_nameid_batch(
+                [listing_hash],
+                listing_details_output_file_name=file_name,
+                require_goo_metadata=True,
+                force_goo_metadata_refresh=True,
+            )
+
+    assert cached[listing_hash]["item_nameid"] == 1
+    assert refreshed[listing_hash]["item_nameid"] == 2
+    update_mock.assert_called_once_with(
+        listing_hashes=[listing_hash],
+        listing_details_output_file_name=file_name,
+    )

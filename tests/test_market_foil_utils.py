@@ -35,16 +35,6 @@ def make_goo_key(
 
 class TestMarketFoilUtilsMethods(unittest.TestCase):
     @staticmethod
-    def test_get_border_color_no_for_trading_cards() -> None:
-        assert (
-            market_foil_utils.get_border_color_no_for_trading_cards(is_foil=True) == 1
-        )
-        assert (
-            market_foil_utils.get_border_color_no_for_trading_cards(is_foil=False) == 0
-        )
-        assert market_foil_utils.get_border_color_no_for_trading_cards() == 0
-
-    @staticmethod
     def test_get_item_type_no_for_trading_cards_default() -> None:
         assert (
             market_foil_utils.get_item_type_no_for_trading_cards(verbose=False) is None
@@ -55,11 +45,16 @@ class TestMarketFoilUtilsMethods(unittest.TestCase):
         params = market_foil_utils.get_steam_goo_value_parameters(
             "753",
             item_type=15,
-            is_foil=True,
+            border_color=1,
             verbose=False,
         )
 
         assert params == {"appid": "753", "item_type": 15, "border_color": 1}
+        assert market_foil_utils.get_steam_goo_value_parameters(
+            "753",
+            item_type=15,
+            verbose=False,
+        ) == {"appid": "753", "item_type": 15, "border_color": None}
 
     @staticmethod
     def test_group_listing_hashes_by_app_id() -> None:
@@ -166,7 +161,7 @@ class TestMarketFoilUtilsMethods(unittest.TestCase):
 
         rewarding = market_foil_utils.discard_necessarily_unrewarding_app_ids(
             all_goo_details,
-            app_ids_with_unreliable_goo_details=["4"],
+            listing_hashes_with_unreliable_goo_details=["4-D"],
             sack_of_gems_price_in_euros=Decimal("0.30"),
             verbose=False,
         )
@@ -182,13 +177,13 @@ class TestMarketFoilUtilsMethods(unittest.TestCase):
         }
         unknown = market_foil_utils.find_listing_hashes_with_unknown_goo_value(
             listing_hashes,
-            ["3"],
+            ["3-C Booster Pack"],
             {make_goo_key("1"): 100},
             all_listing_details=all_listing_details,
             verbose=False,
         )
 
-        assert unknown == ["2"]
+        assert unknown == ["2-B Booster Pack"]
 
 
 class TestMarketFoilUtilsDeepMethods(unittest.TestCase):
@@ -359,8 +354,8 @@ class TestMarketFoilUtilsDeepMethods(unittest.TestCase):
             market_foil_utils.determine_whether_an_arbitrage_might_exist_for_foil_cards(
                 list(all_listings),
                 all_goo_details,
-                app_ids_with_unreliable_goo_details=["5"],
-                app_ids_with_unknown_goo_value=["6"],
+                listing_hashes_with_unreliable_goo_details=["5-E Booster Pack"],
+                listing_hashes_with_unknown_goo_value=["6-F Booster Pack"],
                 all_listings=all_listings,
                 sack_of_gems_price_in_euros=Decimal("0.40"),
                 all_listing_details=all_listing_details,
@@ -585,48 +580,14 @@ class TestMarketFoilUtilsDeepMethods(unittest.TestCase):
         sleep_mock.assert_called_once_with(0)
 
     @staticmethod
-    def test_find_app_ids_with_unknown_item_type_for_their_representatives() -> None:
-        unknown = market_foil_utils.find_app_ids_with_unknown_item_type_for_their_representatives(
-            {"1": ["1-A"], "2": ["2-B"]},
+    def test_find_listing_hashes_with_unknown_item_type() -> None:
+        unknown = market_foil_utils.find_listing_hashes_with_unknown_item_type(
             ["1-A", "2-B"],
             all_listing_details={"1-A": make_listing_details("1")},
             verbose=False,
         )
 
-        assert unknown == ["2"]
-
-    @staticmethod
-    def test_try_again_to_download_item_type() -> None:
-        with mock.patch(
-            "src.market_foil_utils.update_all_listing_details",
-        ) as update_mock:
-            market_foil_utils.try_again_to_download_item_type(
-                ["1"],
-                ["1-A Booster Pack", "2-B Booster Pack"],
-                "listing_details.json",
-            )
-
-        update_mock.assert_called_once_with(
-            listing_hashes=["1-A Booster Pack"],
-            listing_details_output_file_name="listing_details.json",
-        )
-
-    @staticmethod
-    def test_try_again_to_download_goo_value() -> None:
-        with mock.patch(
-            "src.market_foil_utils.download_missing_goo_details",
-        ) as download_mock:
-            market_foil_utils.try_again_to_download_goo_value(
-                ["1", "3"],
-                ["1-A Booster Pack", "2-B Booster Pack"],
-                {"1": ["1-A Booster Pack"]},
-            )
-
-        download_mock.assert_called_once_with(
-            groups_by_app_id={"1": ["1-A Booster Pack"]},
-            listing_candidates=["1-A Booster Pack", "2-B Booster Pack"],
-            enforced_app_ids_to_process=["1"],
-        )
+        assert unknown == ["2-B"]
 
 
 def test_query_goo_value_requires_complete_metadata_before_http() -> None:
@@ -854,3 +815,133 @@ def test_load_goo_details_rejects_non_dict_cache() -> None:
         assert (
             market_foil_utils.load_all_goo_details(str(file_name), verbose=False) == {}
         )
+
+
+def test_invalid_listing_does_not_suppress_valid_listing_for_same_app() -> None:
+    valid_listing = "1-A"
+    invalid_listing = "1-B"
+    listing_hashes = [valid_listing, invalid_listing]
+    all_listing_details = {
+        valid_listing: make_listing_details("1"),
+        invalid_listing: {"item_type_no": 15},
+    }
+    unreliable = market_foil_utils.find_listing_hashes_with_unknown_item_type(
+        listing_hashes,
+        all_listing_details=all_listing_details,
+        verbose=False,
+    )
+    assert unreliable == [invalid_listing]
+
+    all_goo_details = {make_goo_key("1"): 1000}
+    unknown = market_foil_utils.find_listing_hashes_with_unknown_goo_value(
+        listing_hashes,
+        unreliable,
+        all_goo_details,
+        all_listing_details=all_listing_details,
+        verbose=False,
+    )
+    assert unknown == []
+
+    arbitrages = (
+        market_foil_utils.determine_whether_an_arbitrage_might_exist_for_foil_cards(
+            listing_hashes,
+            all_goo_details,
+            listing_hashes_with_unreliable_goo_details=unreliable,
+            listing_hashes_with_unknown_goo_value=unknown,
+            all_listings={
+                valid_listing: {"sell_price": 10},
+                invalid_listing: {"sell_price": 10},
+            },
+            sack_of_gems_price_in_euros=Decimal("0.40"),
+            all_listing_details=all_listing_details,
+            verbose=False,
+        )
+    )
+    assert set(arbitrages) == {valid_listing}
+
+
+def test_duplicate_composite_metadata_keys_cause_one_goo_query() -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        goo_file = str(Path(tmp_dir) / "goo_details.json")
+        with (
+            mock.patch(
+                "src.market_foil_utils.query_goo_value",
+                return_value=100,
+            ) as query_mock,
+            mock.patch(
+                "src.market_foil_utils.get_rate_limits",
+                return_value={"max_num_queries": 100, "cooldown": 0},
+            ),
+        ):
+            result = market_foil_utils.download_missing_goo_details(
+                {"1": ["1-A", "1-B"]},
+                ["1-A", "1-B"],
+                all_listing_details={
+                    "1-A": make_listing_details("1"),
+                    "1-B": make_listing_details("1"),
+                },
+                goo_details_file_name_for_for_foil_cards=goo_file,
+                verbose=False,
+            )
+
+    assert result == {make_goo_key("1"): 100}
+    query_mock.assert_called_once()
+
+
+def test_force_refresh_requeries_valid_cached_goo_values() -> None:
+    listing_hash = "1-A"
+    details = {listing_hash: make_listing_details("1")}
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        goo_file = str(Path(tmp_dir) / "goo_details.json")
+        market_foil_utils.save_all_goo_details({make_goo_key("1"): 100}, goo_file)
+
+        assert (
+            market_foil_utils.filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
+                [listing_hash],
+                goo_file,
+                all_listing_details=details,
+                verbose=False,
+            )
+            == []
+        )
+        assert (
+            market_foil_utils.filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
+                [listing_hash],
+                goo_file,
+                all_listing_details=details,
+                force_refresh=True,
+                verbose=False,
+            )
+            == [listing_hash]
+        )
+
+        with (
+            mock.patch(
+                "src.market_foil_utils.query_goo_value",
+                return_value=200,
+            ) as query_mock,
+            mock.patch(
+                "src.market_foil_utils.get_rate_limits",
+                return_value={"max_num_queries": 100, "cooldown": 0},
+            ),
+        ):
+            cached = market_foil_utils.download_missing_goo_details(
+                {"1": [listing_hash]},
+                [listing_hash],
+                all_listing_details=details,
+                goo_details_file_name_for_for_foil_cards=goo_file,
+                verbose=False,
+            )
+            query_mock.assert_not_called()
+            refreshed = market_foil_utils.download_missing_goo_details(
+                {"1": [listing_hash]},
+                [listing_hash],
+                all_listing_details=details,
+                goo_details_file_name_for_for_foil_cards=goo_file,
+                force_refresh=True,
+                verbose=False,
+            )
+
+    assert cached == {make_goo_key("1"): 100}
+    assert refreshed == {make_goo_key("1"): 200}
+    query_mock.assert_called_once()
