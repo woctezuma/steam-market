@@ -110,6 +110,8 @@ def parse_item_type_from_goo_link(goo_link: str) -> int | None:
 
 def parse_item_name_id_from_ssr(
     html_doc: str,
+    *,
+    expected_listing_hash: str | None = None,
 ) -> tuple[int | None, bool | None, int | None]:
     # Since the 2026 redesign, listing pages embed their data as a dehydrated
     # react-query cache (window.SSR.renderContext.queryData) instead of calling
@@ -133,13 +135,20 @@ def parse_item_name_id_from_ssr(
     except (TypeError, ValueError):
         is_marketable = None
 
-    metadata = parse_goo_value_metadata_from_ssr(html_doc)
+    metadata = parse_goo_value_metadata_from_ssr(
+        html_doc,
+        expected_listing_hash=expected_listing_hash,
+    )
     item_type_no = metadata["item_type"] if metadata is not None else None
 
     return item_nameid, is_marketable, item_type_no
 
 
-def parse_item_name_id(html_doc: str) -> tuple[int | None, bool | None, int | None]:
+def parse_item_name_id(
+    html_doc: str,
+    *,
+    expected_listing_hash: str | None = None,
+) -> tuple[int | None, bool | None, int | None]:
     soup = BeautifulSoup(html_doc, "html.parser")
     scripts = soup.find_all("script")
     last_script = str(scripts[-1]) if scripts else ""
@@ -147,13 +156,19 @@ def parse_item_name_id(html_doc: str) -> tuple[int | None, bool | None, int | No
     item_nameid = parse_item_name_id_from_script(last_script)
     is_marketable = parse_marketability_from_script(last_script)
 
-    ssr_item_nameid, ssr_is_marketable, _ = parse_item_name_id_from_ssr(html_doc)
+    ssr_item_nameid, ssr_is_marketable, _ = parse_item_name_id_from_ssr(
+        html_doc,
+        expected_listing_hash=expected_listing_hash,
+    )
     if ssr_item_nameid is not None:
         item_nameid = ssr_item_nameid
     if ssr_is_marketable is not None:
         is_marketable = ssr_is_marketable
 
-    metadata = parse_goo_value_metadata_from_html(html_doc)
+    metadata = parse_goo_value_metadata_from_html(
+        html_doc,
+        expected_listing_hash=expected_listing_hash,
+    )
     item_type_no = metadata["item_type"] if metadata is not None else None
 
     return item_nameid, is_marketable, item_type_no
@@ -187,8 +202,14 @@ def get_listing_details(
     if resp_data.ok:
         html_doc = resp_data.text
 
-        item_nameid, is_marketable, item_type_no = parse_item_name_id(html_doc)
-        goo_metadata = parse_goo_value_metadata_from_html(html_doc)
+        item_nameid, is_marketable, item_type_no = parse_item_name_id(
+            html_doc,
+            expected_listing_hash=listing_hash,
+        )
+        goo_metadata = parse_goo_value_metadata_from_html(
+            html_doc,
+            expected_listing_hash=listing_hash,
+        )
 
         if item_nameid is None:
             print(f"Item name ID not found for {listing_hash}")
@@ -212,6 +233,20 @@ def get_listing_details(
                     "border_color_no": goo_metadata["border_color"],
                 },
             )
+            if goo_metadata.get("market_hash_name") is not None:
+                listing_details[listing_hash]["market_hash_name"] = goo_metadata[
+                    "market_hash_name"
+                ]
+            if goo_metadata.get("class_id") is not None:
+                listing_details[listing_hash]["class_id"] = goo_metadata["class_id"]
+            if goo_metadata.get("instance_id") is not None:
+                listing_details[listing_hash]["instance_id"] = goo_metadata[
+                    "instance_id"
+                ]
+            if goo_metadata.get("context_id") is not None:
+                listing_details[listing_hash]["context_id"] = goo_metadata["context_id"]
+            if goo_metadata.get("asset_id") is not None:
+                listing_details[listing_hash]["asset_id"] = goo_metadata["asset_id"]
 
     status_code = resp_data.status_code
     return listing_details, status_code
@@ -342,6 +377,7 @@ def get_item_nameid_batch(
     listing_hashes_to_forcefully_process: list[str] | None = None,
     *,
     require_goo_metadata: bool = False,
+    force_goo_metadata_refresh: bool = False,
 ) -> dict[str, ItemNameId]:
     if listing_hashes_to_forcefully_process is None:
         listing_hashes_to_forcefully_process = []
@@ -377,6 +413,8 @@ def get_item_nameid_batch(
                 listing_hashes_to_process.append(listing_hash)
 
         listing_hashes_to_process += listing_hashes_to_forcefully_process
+        if force_goo_metadata_refresh:
+            listing_hashes_to_process += list(listing_hashes)
         listing_hashes_to_process = list(dict.fromkeys(listing_hashes_to_process))
 
         if listing_hashes_to_process:

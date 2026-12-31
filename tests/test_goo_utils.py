@@ -21,6 +21,8 @@ def test_parse_goo_value_action_extracts_validated_tuple() -> None:
         "app_id": "1017900",
         "item_type": 3,
         "border_color": 1,
+        "context_id": "%contextid%",
+        "asset_id": "%assetid%",
     }
     assert goo_utils.parse_goo_value_action(link, expected_app_id="1017900") is not None
     assert goo_utils.parse_goo_value_action(link, expected_app_id="753") is None
@@ -34,6 +36,8 @@ def test_parse_goo_value_action_rejects_malformed_links() -> None:
         "javascript:GetGooValue( '6', '123', 753, 0, 1 )",
         "javascript:GetGooValue( '6', '123', 753, 3, 2 )",
         "javascript:GetGooValue( '6', '123', 753, xyz, 1 )",
+        "javascript:GetGooValue( 'not-a-context', '123', 753, 3, 1 )",
+        "javascript:GetGooValue( '6', 'not-an-asset', 753, 3, 1 )",
         "prefix javascript:GetGooValue( '6', '123', 753, 3, 1 )",
         "javascript:GetGooValue( '6', '123', 753, 3, 1 ) trailing",
     ]
@@ -56,11 +60,15 @@ def test_parse_metadata_from_node_rejects_conflicts_and_malformed_actions() -> N
 
     assert goo_utils.parse_goo_value_metadata_from_node(node) is None
 
-    node["assets"]["753"]["6"]["124"]["owner_actions"] = [make_action(item_type=3)]
+    matching_action = make_action(item_type=3)
+    matching_action["link"] = matching_action["link"].replace("'123'", "'124'")
+    node["assets"]["753"]["6"]["124"]["owner_actions"] = [matching_action]
     assert goo_utils.parse_goo_value_metadata_from_node(node) == {
         "app_id": "753",
         "item_type": 3,
         "border_color": 1,
+        "context_id": "6",
+        "asset_id": "123",
     }
 
     node["assets"]["753"]["6"]["124"]["owner_actions"] = [
@@ -78,11 +86,15 @@ def test_parse_metadata_from_legacy_and_ssr_html() -> None:
         "app_id": "753",
         "item_type": 3,
         "border_color": 1,
+        "context_id": "6",
+        "asset_id": "123",
     }
     assert goo_utils.parse_goo_value_metadata_from_html(MOCK_LISTING_HTML_SSR) == {
         "app_id": "753",
         "item_type": 5,
         "border_color": 1,
+        "context_id": "6",
+        "asset_id": "123",
     }
 
 
@@ -218,3 +230,186 @@ def test_metadata_parsing_rejects_invalid_legacy_and_ssr_sources() -> None:
         + ";</script></body></html>"
     )
     assert goo_utils.parse_goo_value_metadata_from_html(invalid_ssr) is None
+
+
+def test_asset_identity_is_validated_against_action_and_listing() -> None:
+    asset = {
+        "market_hash_name": "753-A",
+        "classid": "class1",
+        "instanceid": "instance1",
+        "owner_actions": [make_action()],
+    }
+    node = {"assets": {"753": {"6": {"123": asset}}}}
+
+    metadata = goo_utils.parse_goo_value_metadata_from_node(
+        node,
+        expected_listing_hash="753-A",
+    )
+    assert metadata is not None
+    assert metadata["market_hash_name"] == "753-A"
+    assert metadata["class_id"] == "class1"
+    assert metadata["instance_id"] == "instance1"
+    assert metadata["context_id"] == "6"
+    assert metadata["asset_id"] == "123"
+
+    assert (
+        goo_utils.parse_goo_value_metadata_from_node(
+            node,
+            expected_listing_hash="753-B",
+        )
+        is None
+    )
+
+    mismatched_action = make_action()
+    mismatched_action["link"] = mismatched_action["link"].replace("'6'", "'7'")
+    asset["owner_actions"] = [mismatched_action]
+    assert goo_utils.parse_goo_value_metadata_from_node(node) is None
+
+
+def test_listing_details_reject_mismatched_or_incomplete_identity() -> None:
+    details = {
+        "item_type_no": 3,
+        "goo_app_id": "753",
+        "border_color_no": 1,
+        "market_hash_name": "753-A",
+        "class_id": "class1",
+        "instance_id": "instance1",
+        "context_id": "6",
+        "asset_id": "123",
+    }
+    metadata = goo_utils.get_goo_value_metadata_from_listing_details("753-A", details)
+    assert metadata is not None
+    assert metadata["class_id"] == "class1"
+
+    assert (
+        goo_utils.get_goo_value_metadata_from_listing_details("753-B", details) is None
+    )
+    encoded = dict(details)
+    encoded["market_hash_name"] = "753-A%3A-B"
+    assert (
+        goo_utils.get_goo_value_metadata_from_listing_details("753-A:-B", encoded)
+        is not None
+    )
+    incomplete = dict(details)
+    del incomplete["instance_id"]
+    assert (
+        goo_utils.get_goo_value_metadata_from_listing_details("753-A", incomplete)
+        is None
+    )
+    unresolved = dict(details)
+    unresolved["context_id"] = "%contextid%"
+    assert (
+        goo_utils.get_goo_value_metadata_from_listing_details("753-A", unresolved)
+        is None
+    )
+
+
+def test_conflicting_asset_class_identity_is_rejected() -> None:
+    first_action = make_action()
+    second_action = make_action()
+    second_action["link"] = second_action["link"].replace("'123'", "'124'")
+    node = {
+        "assets": {
+            "753": {
+                "6": {
+                    "123": {
+                        "classid": "class1",
+                        "instanceid": "instance1",
+                        "owner_actions": [first_action],
+                    },
+                    "124": {
+                        "classid": "class2",
+                        "instanceid": "instance1",
+                        "owner_actions": [second_action],
+                    },
+                },
+            },
+        },
+    }
+
+    assert goo_utils.parse_goo_value_metadata_from_node(node) is None
+
+
+def test_identity_field_types_and_template_resolution_are_validated() -> None:
+    base = {"app_id": "753", "item_type": 3, "border_color": 1}
+    for field, value in (
+        ("class_id", True),
+        ("class_id", []),
+        ("market_hash_name", ""),
+        ("context_id", None),
+    ):
+        candidate = dict(base)
+        candidate[field] = value
+        if value is None:
+            assert goo_utils.validate_goo_value_metadata(candidate) is not None
+        else:
+            assert goo_utils.validate_goo_value_metadata(candidate) is None
+
+    numeric_identity = dict(base, class_id=123, instance_id=456)
+    metadata = goo_utils.validate_goo_value_metadata(numeric_identity)
+    assert metadata is not None
+    assert metadata["class_id"] == "123"
+    assert metadata["instance_id"] == "456"
+
+    template_node = {
+        "contextid": "%contextid%",
+        "assetid": "%assetid%",
+        "owner_actions": [make_action()],
+    }
+    metadata = goo_utils.parse_goo_value_metadata_from_node(template_node)
+    assert metadata is not None
+    assert metadata["context_id"] == "6"
+    assert metadata["asset_id"] == "123"
+
+
+def test_malformed_node_identities_and_action_containers_fail_closed() -> None:
+    invalid_nodes = [
+        {"classid": [], "owner_actions": [make_action()]},
+        {"contextid": "not-a-context", "owner_actions": [make_action()]},
+        {"owner_actions": {}},
+        {
+            "assets": {
+                "753": {
+                    "6": {
+                        "123": {
+                            "appid": "440",
+                            "owner_actions": [make_action()],
+                        },
+                    },
+                },
+            },
+        },
+        {
+            "assets": {
+                "not-an-app": {
+                    "6": {"123": {"owner_actions": [make_action()]}},
+                },
+            },
+        },
+    ]
+    for node in invalid_nodes:
+        assert goo_utils.parse_goo_value_metadata_from_node(node) is None
+
+
+def test_listing_details_require_resolved_context_asset_pair() -> None:
+    details = {
+        "item_type_no": 3,
+        "goo_app_id": "753",
+        "border_color_no": 1,
+        "context_id": "6",
+        "asset_id": "123",
+    }
+    missing_asset = dict(details)
+    del missing_asset["asset_id"]
+    assert (
+        goo_utils.get_goo_value_metadata_from_listing_details("753-A", missing_asset)
+        is None
+    )
+    malformed_context = dict(details, context_id="not-a-context")
+    assert (
+        goo_utils.get_goo_value_metadata_from_listing_details(
+            "753-A",
+            malformed_context,
+        )
+        is None
+    )

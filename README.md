@@ -162,9 +162,26 @@ Sales fail closed when an asset ID is missing or ambiguous. Create-then-sell req
 
 ### Goo-value safety for unowned listings
 
-For unowned market listings, the foil workflow reads the exact listing's `GetGooValue` owner action from legacy `g_rgAssets` data or the SSR query data. It validates the action's app ID, item type, and border color, and requires consistent metadata across the actions found on the page. Missing, malformed, or conflicting metadata skips the listing instead of guessing item type `2` or applying a blanket foil multiplier.
+For unowned market listings, the foil workflow reads the exact listing's `GetGooValue` owner action from legacy `g_rgAssets` data or the SSR query data. It validates the action's app ID, item type, border color, context ID, and asset ID, and requires consistent metadata across the actions found on the page. When available, `market_hash_name`, `classid`, and `instanceid` must also agree with the containing asset and requested listing. Missing, malformed, or conflicting metadata skips only the affected listing instead of guessing item type `2`, inferring a border color from `is_foil`, or suppressing other listings for the same app.
 
-Goo values are cached by `(app_id, item_type, border_color)`, so listings with different metadata cannot share a cached value. Legacy app-only cache entries are ignored. Endpoint responses are accepted only when they contain a successful status and a non-negative integer `goo_value` (numeric strings are accepted).
+Goo values are cached by `(app_id, item_type, border_color)`, so listings with different metadata cannot share a cached value. Legacy app-only cache entries are ignored for lookups. Endpoint responses are accepted only when they contain a successful status and a non-negative integer `goo_value` (numeric strings are accepted). Unknown and unreliable results are tracked per listing hash, not per app ID.
+
+A cold cache can require one rate-limited listing-page request per eligible item because each page must be validated independently. Goo endpoint queries are deduplicated by their complete composite metadata key and use the shared rate-limit policy; duplicate listings with the same key cause only one endpoint query. Valid cached metadata and values are reused by default. To explicitly refresh both, run:
+
+```bash
+python market_arbitrage_with_foil_cards.py --refresh-goo-data
+```
+
+The cache format change is opt-in and never rewrites tracked snapshots implicitly. To copy a cache to a separate destination and migrate only legacy app-only entries whose current validated listing metadata has exactly one unambiguous composite key, run:
+
+```bash
+python -m src.migrate_goo_cache \
+  --source /path/to/old_goo_details.json \
+  --destination /path/to/new_goo_details.json \
+  --listing-details /path/to/validated_listing_details.json
+```
+
+The source must differ from the destination and is preserved. Ambiguous, invalid, or unresolved legacy entries are skipped rather than guessed; existing valid composite entries are copied. Choose a new destination explicitly; routine migrations should use a destination outside tracked `data/`, and the normal workflow never runs this command implicitly.
 
 ## Drop-rate estimates
 
