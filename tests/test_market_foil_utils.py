@@ -544,12 +544,12 @@ class TestMarketFoilUtilsDeepMethods(unittest.TestCase):
             goo_file = str(Path(tmp_dir) / "goo_details.json")
             market_foil_utils.save_all_goo_details({make_goo_key("1"): None}, goo_file)
 
-            def download(app_id: str, **_kwargs: object) -> int:
-                return int(app_id) * 100
+            def download(app_id: str, **_kwargs: object) -> tuple[int, int]:
+                return int(app_id) * 100, 200
 
             with (
                 mock.patch(
-                    "src.market_foil_utils.query_goo_value",
+                    "src.market_foil_utils.query_goo_value_with_status",
                     side_effect=download,
                 ) as download_mock,
                 mock.patch(
@@ -603,7 +603,9 @@ def test_download_missing_goo_details_skips_invalid_metadata() -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         goo_file = str(Path(tmp_dir) / "goo_details.json")
         with (
-            mock.patch("src.market_foil_utils.query_goo_value") as query_mock,
+            mock.patch(
+                "src.market_foil_utils.query_goo_value_with_status"
+            ) as query_mock,
             mock.patch(
                 "src.market_foil_utils.get_rate_limits",
                 return_value={"max_num_queries": 100, "cooldown": 0},
@@ -631,15 +633,15 @@ def test_download_missing_goo_details_uses_independent_metadata_keys() -> None:
         item_type: int,
         border_color: int,
         **_kwargs: object,
-    ) -> int:
+    ) -> tuple[int, int]:
         del app_id
-        return item_type * 100 + border_color
+        return item_type * 100 + border_color, 200
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         goo_file = str(Path(tmp_dir) / "goo_details.json")
         with (
             mock.patch(
-                "src.market_foil_utils.query_goo_value",
+                "src.market_foil_utils.query_goo_value_with_status",
                 side_effect=fake_query,
             ) as query_mock,
             mock.patch(
@@ -865,8 +867,8 @@ def test_duplicate_composite_metadata_keys_cause_one_goo_query() -> None:
         goo_file = str(Path(tmp_dir) / "goo_details.json")
         with (
             mock.patch(
-                "src.market_foil_utils.query_goo_value",
-                return_value=100,
+                "src.market_foil_utils.query_goo_value_with_status",
+                return_value=(100, 200),
             ) as query_mock,
             mock.patch(
                 "src.market_foil_utils.get_rate_limits",
@@ -917,8 +919,8 @@ def test_force_refresh_requeries_valid_cached_goo_values() -> None:
 
         with (
             mock.patch(
-                "src.market_foil_utils.query_goo_value",
-                return_value=200,
+                "src.market_foil_utils.query_goo_value_with_status",
+                return_value=(200, 200),
             ) as query_mock,
             mock.patch(
                 "src.market_foil_utils.get_rate_limits",
@@ -945,3 +947,127 @@ def test_force_refresh_requeries_valid_cached_goo_values() -> None:
     assert cached == {make_goo_key("1"): 100}
     assert refreshed == {make_goo_key("1"): 200}
     query_mock.assert_called_once()
+
+
+def test_failed_refresh_preserves_value_and_marks_it_unusable() -> None:
+    listing_hash = "1-A"
+    cache_key = make_goo_key("1")
+    details = {listing_hash: make_listing_details("1")}
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        goo_file = str(Path(tmp_dir) / "goo_details.json")
+        market_foil_utils.save_goo_cache_with_freshness(
+            {cache_key: 100},
+            {cache_key: 10.0},
+            goo_file,
+        )
+        failures: set[str] = set()
+        sleep_mock = mock.Mock()
+        with (
+            mock.patch(
+                "src.market_foil_utils.query_goo_value_with_status",
+                return_value=(None, 500),
+            ) as query_mock,
+            mock.patch(
+                "src.market_foil_utils.get_rate_limits",
+                return_value={"max_num_queries": 100, "cooldown": 0},
+            ),
+        ):
+            result = market_foil_utils.download_missing_goo_details(
+                {"1": [listing_hash]},
+                [listing_hash],
+                all_listing_details=details,
+                goo_details_file_name_for_for_foil_cards=goo_file,
+                cache_ttl_seconds=10,
+                clock=lambda: 100.0,
+                max_retries=1,
+                retry_backoff_seconds=0.5,
+                sleep=sleep_mock,
+                refresh_failures=failures,
+                verbose=False,
+            )
+
+            assert result == {cache_key: 100}
+            assert failures == {cache_key}
+            assert sleep_mock.call_args_list == [mock.call(0.5)]
+            assert market_foil_utils.load_goo_cache_with_freshness(
+                goo_file,
+                verbose=False,
+            ) == ({cache_key: 100}, {cache_key: 10.0})
+
+            unknown = market_foil_utils.find_listing_hashes_with_unknown_goo_value(
+                [listing_hash],
+                [],
+                result,
+                all_listing_details=details,
+                unusable_goo_cache_keys=failures,
+                verbose=False,
+            )
+            assert unknown == [listing_hash]
+            assert (
+                market_foil_utils.determine_whether_an_arbitrage_might_exist_for_foil_cards(
+                    [listing_hash],
+                    result,
+                    all_listings={listing_hash: {"sell_price": 10}},
+                    sack_of_gems_price_in_euros=Decimal("0.40"),
+                    all_listing_details=details,
+                    unusable_goo_cache_keys=failures,
+                    verbose=False,
+                )
+                == {}
+            )
+
+            query_mock.return_value = (200, 200)
+            recovered = market_foil_utils.download_missing_goo_details(
+                {"1": [listing_hash]},
+                [listing_hash],
+                all_listing_details=details,
+                goo_details_file_name_for_for_foil_cards=goo_file,
+                cache_ttl_seconds=10,
+                clock=lambda: 100.0,
+                max_retries=1,
+                sleep=sleep_mock,
+                refresh_failures=failures,
+                verbose=False,
+            )
+
+        assert recovered == {cache_key: 200}
+        assert failures == set()
+        assert market_foil_utils.load_goo_cache_with_freshness(
+            goo_file,
+            verbose=False,
+        ) == ({cache_key: 200}, {cache_key: 100.0})
+
+
+def test_goo_cache_ttl_reuses_fresh_entries_and_expires_old_entries() -> None:
+    listing_hash = "1-A"
+    cache_key = make_goo_key("1")
+    details = {listing_hash: make_listing_details("1")}
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        goo_file = str(Path(tmp_dir) / "goo_details.json")
+        market_foil_utils.save_goo_cache_with_freshness(
+            {cache_key: 100},
+            {cache_key: 10.0},
+            goo_file,
+        )
+        assert (
+            market_foil_utils.filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
+                [listing_hash],
+                goo_file,
+                all_listing_details=details,
+                cache_ttl_seconds=50,
+                clock=lambda: 20.0,
+                verbose=False,
+            )
+            == []
+        )
+        assert (
+            market_foil_utils.filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
+                [listing_hash],
+                goo_file,
+                all_listing_details=details,
+                cache_ttl_seconds=50,
+                clock=lambda: 100.0,
+                verbose=False,
+            )
+            == [listing_hash]
+        )

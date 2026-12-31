@@ -5,10 +5,13 @@
 #
 # In summary, we do not care about buy orders here! We only care about sell orders!
 import argparse
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Final
 
+from src.goo_utils import validate_cache_ttl
 from src.market_foil_utils import (
+    create_shared_rate_limiter,
     determine_whether_an_arbitrage_might_exist_for_foil_cards,
     discard_necessarily_unrewarding_app_ids,
     download_missing_goo_details,
@@ -22,6 +25,12 @@ from src.market_foil_utils import (
     print_arbitrages_for_foil_cards,
 )
 from src.market_listing import get_item_nameid_batch, load_all_listing_details
+from src.rate_limit_utils import (
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRY_BACKOFF_SECONDS,
+    RateLimiter,
+    validate_retry_options,
+)
 from src.sack_of_gems import load_sack_of_gems_price
 from src.utils import (
     get_goo_details_file_name_for_foil_cards,
@@ -32,6 +41,7 @@ from src.utils import (
 DEFAULT_RETRIEVE_LISTINGS_FROM_SCRATCH: Final[bool] = True
 DEFAULT_RETRIEVE_GEM_PRICE_FROM_SCRATCH: Final[bool] = True
 DEFAULT_REFRESH_GOO_DATA: Final[bool] = False
+DEFAULT_GOO_DATA_TTL_SECONDS: Final[float] = 86400.0
 DEFAULT_VERBOSE: Final[bool] = True
 
 
@@ -43,8 +53,19 @@ def apply_workflow_for_foil_cards(
     enforced_sack_of_gems_price: Decimal | None = None,  # price in euros
     start_index: int = 0,
     refresh_goo_data: bool = DEFAULT_REFRESH_GOO_DATA,
+    goo_data_ttl_seconds: float | None = DEFAULT_GOO_DATA_TTL_SECONDS,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+    rate_limiter: RateLimiter | None = None,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
     verbose: bool = DEFAULT_VERBOSE,
 ) -> bool:
+    validate_cache_ttl(goo_data_ttl_seconds)
+    validate_retry_options(max_retries, retry_backoff_seconds)
+    limiter = rate_limiter if rate_limiter is not None else create_shared_rate_limiter()
+    failed_metadata_listing_hashes: set[str] = set()
+    failed_goo_cache_keys: set[str] = set()
     listing_output_file_name = get_listing_output_file_name_for_foil_cards()
     listing_details_output_file_name = (
         get_listing_details_output_file_name_for_foil_cards()
@@ -84,6 +105,13 @@ def apply_workflow_for_foil_cards(
         listing_details_output_file_name=listing_details_output_file_name,
         require_goo_metadata=True,
         force_goo_metadata_refresh=refresh_goo_data,
+        cache_ttl_seconds=goo_data_ttl_seconds,
+        rate_limiter=limiter,
+        max_retries=max_retries,
+        retry_backoff_seconds=retry_backoff_seconds,
+        clock=clock,
+        sleep=sleep,
+        refresh_failures=failed_metadata_listing_hashes,
     )
 
     if enforced_sack_of_gems_price is None:
@@ -100,11 +128,18 @@ def apply_workflow_for_foil_cards(
         )
     except FileNotFoundError:
         all_listing_details = {}
+    goo_listing_candidates = [
+        listing_hash
+        for listing_hash in eligible_listing_hashes
+        if listing_hash not in failed_metadata_listing_hashes
+    ]
     filtered_goo_listing_hashes = filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
-        eligible_listing_hashes,
+        goo_listing_candidates,
         goo_details_file_name_for_for_foil_cards=goo_details_file_name_for_for_foil_cards,
         all_listing_details=all_listing_details,
         force_refresh=refresh_goo_data,
+        cache_ttl_seconds=goo_data_ttl_seconds,
+        clock=clock,
         verbose=verbose,
     )
     all_goo_details = download_missing_goo_details(
@@ -114,6 +149,13 @@ def apply_workflow_for_foil_cards(
         listing_details_output_file_name=listing_details_output_file_name,
         goo_details_file_name_for_for_foil_cards=goo_details_file_name_for_for_foil_cards,
         force_refresh=refresh_goo_data,
+        cache_ttl_seconds=goo_data_ttl_seconds,
+        rate_limiter=limiter,
+        max_retries=max_retries,
+        retry_backoff_seconds=retry_backoff_seconds,
+        clock=clock,
+        sleep=sleep,
+        refresh_failures=failed_goo_cache_keys,
         verbose=verbose,
     )
 
@@ -125,11 +167,20 @@ def apply_workflow_for_foil_cards(
             verbose=verbose,
         )
     )
+    listing_hashes_with_unreliable_goo_details = list(
+        dict.fromkeys(
+            [
+                *listing_hashes_with_unreliable_goo_details,
+                *failed_metadata_listing_hashes,
+            ],
+        ),
+    )
     listing_hashes_with_unknown_goo_value = find_listing_hashes_with_unknown_goo_value(
         listing_candidates=eligible_listing_hashes,
         listing_hashes_with_unreliable_goo_details=listing_hashes_with_unreliable_goo_details,
         all_goo_details=all_goo_details,
         all_listing_details=all_listing_details,
+        unusable_goo_cache_keys=failed_goo_cache_keys,
         verbose=verbose,
     )
 
@@ -161,6 +212,7 @@ def apply_workflow_for_foil_cards(
         listing_output_file_name=listing_output_file_name,
         sack_of_gems_price_in_euros=sack_of_gems_price_in_euros,
         all_listing_details=all_listing_details,
+        unusable_goo_cache_keys=failed_goo_cache_keys,
         retrieve_gem_price_from_scratch=retrieve_gem_price_from_scratch,
         verbose=verbose,
     )
@@ -212,6 +264,24 @@ def build_argument_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=DEFAULT_REFRESH_GOO_DATA,
         help="refresh valid listing metadata and cached goo values",
+    )
+    parser.add_argument(
+        "--goo-data-ttl-seconds",
+        type=float,
+        default=DEFAULT_GOO_DATA_TTL_SECONDS,
+        help="maximum age of cached listing metadata and goo values; 0 forces expiry",
+    )
+    parser.add_argument(
+        "--max-retries",
+        type=int,
+        default=DEFAULT_MAX_RETRIES,
+        help="maximum retries for transient listing and goo request failures",
+    )
+    parser.add_argument(
+        "--retry-backoff-seconds",
+        type=float,
+        default=DEFAULT_RETRY_BACKOFF_SECONDS,
+        help="initial exponential backoff between transient retries",
     )
     parser.add_argument(
         "--verbose",
