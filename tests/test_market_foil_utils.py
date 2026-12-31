@@ -1029,6 +1029,7 @@ def test_failed_refresh_preserves_value_and_marks_it_unusable() -> None:
         )
         failures: set[str] = set()
         sleep_mock = mock.Mock()
+        output = io.StringIO()
         with (
             mock.patch(
                 "src.market_foil_utils.query_goo_value_with_retry_info",
@@ -1039,23 +1040,28 @@ def test_failed_refresh_preserves_value_and_marks_it_unusable() -> None:
                 return_value={"max_num_queries": 100, "cooldown": 0},
             ),
         ):
-            result = market_foil_utils.download_missing_goo_details(
-                {"1": [listing_hash]},
-                [listing_hash],
-                all_listing_details=details,
-                goo_details_file_name_for_for_foil_cards=goo_file,
-                cache_ttl_seconds=10,
-                clock=lambda: 100.0,
-                max_retries=1,
-                retry_backoff_seconds=0.5,
-                sleep=sleep_mock,
-                refresh_failures=failures,
-                verbose=False,
-            )
+            with contextlib.redirect_stdout(output):
+                result = market_foil_utils.download_missing_goo_details(
+                    {"1": [listing_hash]},
+                    [listing_hash],
+                    all_listing_details=details,
+                    goo_details_file_name_for_for_foil_cards=goo_file,
+                    cache_ttl_seconds=10,
+                    clock=lambda: 100.0,
+                    max_retries=1,
+                    retry_backoff_seconds=0.5,
+                    sleep=sleep_mock,
+                    refresh_failures=failures,
+                    verbose=False,
+                )
 
             assert result == {cache_key: 100}
             assert failures == {cache_key}
             assert sleep_mock.call_args_list == [mock.call(0.5)]
+            failure_output = output.getvalue()
+            assert "status 500" in failure_output
+            assert "attempts 2" in failure_output
+            assert "keeping previous data" in failure_output
             assert market_foil_utils.load_goo_cache_with_freshness(
                 goo_file,
                 verbose=False,
@@ -1103,6 +1109,48 @@ def test_failed_refresh_preserves_value_and_marks_it_unusable() -> None:
             goo_file,
             verbose=False,
         ) == ({cache_key: 200}, {cache_key: 100.0})
+
+
+def test_failed_initial_goo_query_reports_no_previous_value() -> None:
+    listing_hash = "1-A"
+    cache_key = make_goo_key("1")
+    details = {listing_hash: make_listing_details("1")}
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        goo_file = str(Path(tmp_dir) / "goo_details.json")
+        failures: set[str] = set()
+        output = io.StringIO()
+        with (
+            mock.patch(
+                "src.market_foil_utils.query_goo_value_with_retry_info",
+                return_value=(None, 404, None),
+            ),
+            mock.patch(
+                "src.market_foil_utils.get_rate_limits",
+                return_value={"max_num_queries": 100, "cooldown": 0},
+            ),
+            contextlib.redirect_stdout(output),
+        ):
+            result = market_foil_utils.download_missing_goo_details(
+                {"1": [listing_hash]},
+                [listing_hash],
+                all_listing_details=details,
+                goo_details_file_name_for_for_foil_cards=goo_file,
+                max_retries=0,
+                refresh_failures=failures,
+                verbose=False,
+            )
+
+        assert result == {cache_key: None}
+        assert failures == {cache_key}
+        failure_output = output.getvalue()
+        assert "status 404" in failure_output
+        assert "attempts 1" in failure_output
+        assert "no previous value available" in failure_output
+        assert "keeping previous data" not in failure_output
+        assert market_foil_utils.load_goo_cache_with_freshness(
+            goo_file,
+            verbose=False,
+        ) == ({cache_key: None}, {})
 
 
 def test_goo_cache_ttl_reuses_fresh_entries_and_expires_old_entries() -> None:
