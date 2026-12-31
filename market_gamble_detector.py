@@ -13,6 +13,7 @@
 
 import argparse
 from decimal import Decimal
+from typing import Final
 
 from src.market_arbitrage_utils import find_badge_arbitrages, print_arbitrages
 from src.market_buzz_utils import (
@@ -41,6 +42,9 @@ from src.utils import (
     get_market_order_file_name_for_profile_backgrounds,
 )
 
+DEFAULT_NUM_PACKS_TO_DISPLAY: Final[int] = 100
+DEFAULT_VERBOSE: Final[bool] = True
+
 
 def apply_workflow(
     *,
@@ -51,10 +55,10 @@ def apply_workflow(
     focus_on_listing_hashes_never_seen_before: bool = True,
     price_threshold_in_cents: Decimal | None = None,
     drop_rate_estimates_for_common_rarity: DropRateEstimates | None = None,
-    num_packs_to_display: int = 10,
+    num_packs_to_display: int = DEFAULT_NUM_PACKS_TO_DISPLAY,
     enforce_cooldown: bool = True,
     allow_to_skip_dummy_data: bool = False,
-    verbose: bool = False,
+    verbose: bool = DEFAULT_VERBOSE,
 ) -> bool:
     if look_for_profile_backgrounds:
         category_name = get_category_name_for_profile_backgrounds()
@@ -191,6 +195,7 @@ def apply_workflow(
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Detect gambles which might be worth a try, i.e. profile backgrounds and emoticons of Common rarity with high bid orders.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
     parser.add_argument(
@@ -219,8 +224,17 @@ def build_argument_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
     )
-    parser.add_argument("--price-threshold-in-cents", type=Decimal, default=None)
-    parser.add_argument("--num-packs-to-display", type=int, default=100)
+    parser.add_argument(
+        "--price-threshold-in-cents",
+        type=Decimal,
+        default=None,
+        help="minimum ask price in cents",
+    )
+    parser.add_argument(
+        "--num-packs-to-display",
+        type=int,
+        default=DEFAULT_NUM_PACKS_TO_DISPLAY,
+    )
     parser.add_argument(
         "--enforce-cooldown",
         action=argparse.BooleanOptionalAction,
@@ -234,7 +248,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--verbose",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=DEFAULT_VERBOSE,
     )
 
     return parser

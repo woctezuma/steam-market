@@ -514,6 +514,7 @@ def main(*, is_a_simulation: bool = True) -> None:
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Create and sell one booster pack; dry-run by default.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
         "--create-then-sell-booster-pack",

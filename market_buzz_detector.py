@@ -21,23 +21,27 @@ from src.market_order import load_market_order_data
 from src.market_search import load_all_listings, update_all_listings
 from src.market_utils import filter_out_dubious_listing_hashes
 
+DEFAULT_RETRIEVE_LISTINGS_FROM_SCRATCH: Final[bool] = True
+DEFAULT_RETRIEVE_MARKET_ORDERS_ONLINE: Final[bool] = True
+DEFAULT_FORCE_UPDATE_FROM_STEAM_CARD_EXCHANGE: Final[bool] = True
 DEFAULT_MIN_SELL_PRICE: Final[int] = 30
 DEFAULT_MIN_NUM_LISTINGS: Final[int] = 3
-DEFAULT_NUM_PACKS_TO_DISPLAY: Final[int] = 10
+DEFAULT_NUM_PACKS_TO_DISPLAY: Final[int] = 100
+DEFAULT_VERBOSE: Final[bool] = True
 
 
 def apply_workflow(
     *,
-    retrieve_listings_from_scratch: bool = False,
-    retrieve_market_orders_online: bool = False,
-    force_update_from_steam_card_exchange: bool = False,
+    retrieve_listings_from_scratch: bool = DEFAULT_RETRIEVE_LISTINGS_FROM_SCRATCH,
+    retrieve_market_orders_online: bool = DEFAULT_RETRIEVE_MARKET_ORDERS_ONLINE,
+    force_update_from_steam_card_exchange: bool = DEFAULT_FORCE_UPDATE_FROM_STEAM_CARD_EXCHANGE,
     enforced_sack_of_gems_price: Decimal | None = None,
     minimum_allowed_sack_of_gems_price: Decimal | None = None,
     use_a_constant_price_threshold: bool = False,
     min_sell_price: int = DEFAULT_MIN_SELL_PRICE,
     min_num_listings: int = DEFAULT_MIN_NUM_LISTINGS,
     num_packs_to_display: int = DEFAULT_NUM_PACKS_TO_DISPLAY,
-    verbose: bool = False,
+    verbose: bool = DEFAULT_VERBOSE,
 ) -> None:
     # Load list of all listing hashes
 
@@ -139,22 +143,23 @@ def apply_workflow(
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Detect the buzz, for games which I do not own yet, i.e. find packs which are likely to have high bid orders.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
     parser.add_argument(
         "--retrieve-listings-from-scratch",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=DEFAULT_RETRIEVE_LISTINGS_FROM_SCRATCH,
     )
     parser.add_argument(
         "--retrieve-market-orders-online",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=DEFAULT_RETRIEVE_MARKET_ORDERS_ONLINE,
     )
     parser.add_argument(
         "--force-update-from-steam-card-exchange",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=DEFAULT_FORCE_UPDATE_FROM_STEAM_CARD_EXCHANGE,
     )
     parser.add_argument("--enforced-sack-of-gems-price", type=Decimal, default=None)
     parser.add_argument(
@@ -167,13 +172,21 @@ def build_argument_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=False,
     )
-    parser.add_argument("--min-sell-price", type=int, default=30)
-    parser.add_argument("--min-num-listings", type=int, default=3)
-    parser.add_argument("--num-packs-to-display", type=int, default=100)
+    parser.add_argument("--min-sell-price", type=int, default=DEFAULT_MIN_SELL_PRICE)
+    parser.add_argument(
+        "--min-num-listings",
+        type=int,
+        default=DEFAULT_MIN_NUM_LISTINGS,
+    )
+    parser.add_argument(
+        "--num-packs-to-display",
+        type=int,
+        default=DEFAULT_NUM_PACKS_TO_DISPLAY,
+    )
     parser.add_argument(
         "--verbose",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=DEFAULT_VERBOSE,
     )
 
     return parser

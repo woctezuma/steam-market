@@ -158,6 +158,7 @@ def main(
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Create selected booster packs; dry-run by default.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
         "--create-booster-packs",
