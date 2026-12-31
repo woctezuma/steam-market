@@ -1,3 +1,4 @@
+import argparse
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -136,6 +137,16 @@ def get_booster_pack_creation_parameters(
     return booster_pack_creation_parameters
 
 
+def is_booster_pack_creation_successful(
+    result: dict[str, Any] | None,
+) -> bool:
+    if result is None:
+        return False
+
+    purchase_result = result.get("purchase_result")
+    return isinstance(purchase_result, dict) and purchase_result.get("success") == 1
+
+
 def create_booster_pack(
     app_id: str,
     *,
@@ -166,12 +177,21 @@ def create_booster_pack(
     )
     cookie = update_cookie_from_response(cookie, resp_data)
 
+    result = None
+    response_result = None
     if resp_data.ok:
-        # Expected result:
-        # {"purchase_result":{"communityitemid":"XXX","appid":685400,"item_type":36, "purchaseid":"XXX",
-        # "success":1,"rwgrsn":-2}, "goo_amount":"22793","tradable_goo_amount":"22793","untradable_goo_amount":0}
-        print(f"\n[appID = {app_id}] Booster pack successfully created.")
-        result = resp_data.json()
+        try:
+            response_result = resp_data.json()
+        except ValueError:
+            response_result = None
+
+        if is_booster_pack_creation_successful(response_result):
+            print(f"\n[appID = {app_id}] Booster pack successfully created.")
+            result = response_result
+        else:
+            print(
+                f"\n[appID = {app_id}] Booster pack not created: unexpected response."
+            )
     else:
         status_code = resp_data.status_code
         # NB: 401 means "Unauthorized", which must have something to do with wrong/outdated credentials in the cookie.
@@ -183,10 +203,9 @@ def create_booster_pack(
             print(
                 f"\n[appID = {app_id}] Booster pack not created, because of status code {status_code}.",
             )
-        result = None
 
     if verbose:
-        print(result)
+        print(response_result if resp_data.ok else result)
 
     return result
 
@@ -259,26 +278,35 @@ def sell_booster_pack(
     )
     cookie = update_cookie_from_response(cookie, resp_data)
 
+    result = None
     if resp_data.ok:
-        # Expected result:
-        # {"success":true,"requires_confirmation":0}
-        result = resp_data.json()
+        try:
+            response_result = resp_data.json()
+        except ValueError:
+            response_result = None
 
-        if result["success"]:
-            print(
-                f"Booster pack {asset_id} successfully sold for {price_in_cents} cents.",
-            )
+        if isinstance(response_result, dict):
+            result = response_result
+
+        if result is not None and result.get("success"):
+            if result.get("requires_confirmation"):
+                print(
+                    f"Booster pack {asset_id} listed for {price_in_cents} cents; confirmation is required.",
+                )
+            else:
+                print(
+                    f"Booster pack {asset_id} listed for {price_in_cents} cents.",
+                )
         else:
             print(
-                f"Booster pack {asset_id} not sold for {price_in_cents} cents, despite OK status code.",
+                f"Booster pack {asset_id} not listed for {price_in_cents} cents, despite OK status code.",
             )
     else:
         status_code = resp_data.status_code
         # NB: 400 means "Bad Request".
         print(
-            f"Booster pack {asset_id} not sold for {price_in_cents} cents. Status code {status_code} was returned.",
+            f"Booster pack {asset_id} not listed for {price_in_cents} cents. Status code {status_code} was returned.",
         )
-        result = None
 
     if verbose:
         print(result)
@@ -293,7 +321,7 @@ def retrieve_asset_id(
     focus_on_marketable_items: bool = True,
     profile_id: str | None = None,
     verbose: bool = True,
-) -> str:
+) -> str | None:
     if steam_inventory is None:
         steam_inventory = load_steam_inventory(profile_id=profile_id)
 
@@ -405,9 +433,14 @@ def create_then_sell_booster_packs_for_batch(
     listing_hashes = list(price_dict_for_listing_hashes.keys())
 
     creation_results = create_booster_packs_for_batch(listing_hashes)
+    successful_prices = {
+        listing_hash: price_in_cents
+        for listing_hash, price_in_cents in price_dict_for_listing_hashes.items()
+        if is_booster_pack_creation_successful(creation_results.get(listing_hash))
+    }
 
     sale_results = sell_booster_packs_for_batch(
-        price_dict_for_listing_hashes,
+        successful_prices,
         update_steam_inventory=update_steam_inventory,
         focus_on_marketable_items=focus_on_marketable_items,
         profile_id=profile_id,
@@ -438,7 +471,7 @@ def update_and_save_next_creation_times(
     is_first_displayed_line = True
 
     for listing_hash, result in creation_results.items():
-        if result is not None:
+        if is_booster_pack_creation_successful(result):
             app_id = convert_listing_hash_to_app_id(listing_hash)
             next_creation_times[app_id] = formatted_next_creation_time
 
@@ -461,16 +494,40 @@ def update_and_save_next_creation_times(
     return next_creation_times
 
 
-def main() -> None:
+def main(*, is_a_simulation: bool = True) -> None:
     listing_hash = "292030-The Witcher 3: Wild Hunt Booster Pack"
     price_in_cents = 23  # this is the money which you, as the seller, will receive
 
     price_dict_for_listing_hashes = {listing_hash: price_in_cents}
+
+    if is_a_simulation:
+        print(
+            f"Dry-run: would create and sell {listing_hash} for {price_in_cents} cents.",
+        )
+        return
 
     _creation_results, _sale_results = create_then_sell_booster_packs_for_batch(
         price_dict_for_listing_hashes,
     )
 
 
+def build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Create and sell one booster pack; dry-run by default.",
+    )
+    parser.add_argument(
+        "--create-then-sell-booster-pack",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="opt in to a real booster pack creation and market sale",
+    )
+    return parser
+
+
+def cli(argv: list[str] | None = None) -> None:
+    args = build_argument_parser().parse_args(argv)
+    main(is_a_simulation=not args.create_then_sell_booster_pack)
+
+
 if __name__ == "__main__":
-    main()
+    cli()

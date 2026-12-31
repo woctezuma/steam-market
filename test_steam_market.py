@@ -704,6 +704,20 @@ class TestBatchCreatePacksMethods(unittest.TestCase):
     def test_main() -> None:
         assert batch_create_packs.main(is_a_simulation=True) is True
 
+    @staticmethod
+    def test_cli_is_dry_run_by_default() -> None:
+        with mock.patch(
+            "src.batch_create_packs.main",
+            return_value=True,
+        ) as main_mock:
+            assert batch_create_packs.cli([]) is True
+
+        main_mock.assert_called_once_with(
+            retrieve_listings_from_scratch=False,
+            is_a_simulation=True,
+            is_marketable=True,
+        )
+
 
 class TestDropRateEstimatesMethods(unittest.TestCase):
     @staticmethod
@@ -1659,6 +1673,22 @@ class TestListPossibleLuresMethods(unittest.TestCase):
 
 class TestInventoryUtilsMethods(unittest.TestCase):
     @staticmethod
+    def test_main_is_dry_run_by_default() -> None:
+        with mock.patch(
+            "src.inventory_utils.create_then_sell_booster_packs_for_batch",
+        ) as transaction_mock:
+            inventory_utils.main()
+
+        transaction_mock.assert_not_called()
+
+    @staticmethod
+    def test_cli_preserves_dry_run_default() -> None:
+        with mock.patch("src.inventory_utils.main") as main_mock:
+            inventory_utils.cli([])
+
+        main_mock.assert_called_once_with(is_a_simulation=True)
+
+    @staticmethod
     def test_get_steam_inventory_url() -> None:
         assert (
             inventory_utils.get_steam_inventory_url(profile_id="123")
@@ -2187,6 +2217,26 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
         assert result == {"purchase_result": {"success": 1}}
 
     @staticmethod
+    def test_create_booster_pack_rejects_unsuccessful_payload() -> None:
+        for payload in ({"purchase_result": {"success": 0}}, {"unexpected": True}):
+            with responses.RequestsMock(
+                assert_all_requests_are_fired=False,
+            ) as local_mock:
+                local_mock.add(
+                    responses.POST,
+                    inventory_utils.get_steam_booster_pack_creation_url(),
+                    json=payload,
+                    status=200,
+                )
+
+                buffer = io.StringIO()
+                with contextlib.redirect_stdout(buffer):
+                    result = inventory_utils.create_booster_pack("440", verbose=False)
+
+            assert result is None
+            assert "successfully created" not in buffer.getvalue()
+
+    @staticmethod
     def test_create_booster_pack_missing_cookie() -> None:
         with (
             mock.patch("src.inventory_utils.get_cookie_dict", return_value={}),
@@ -2376,7 +2426,7 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
 
     @staticmethod
     def test_create_then_sell_booster_packs_for_batch() -> None:
-        creation_results = {"1-A Booster Pack": {"success": 1}}
+        creation_results = {"1-A Booster Pack": {"purchase_result": {"success": 1}}}
         sale_results = {"1-A Booster Pack": {"success": True}}
 
         with (
@@ -2400,6 +2450,40 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
         create_mock.assert_called_once_with(["1-A Booster Pack"])
         sell_mock.assert_called_once()
         update_mock.assert_called_once_with(creation_results)
+        sell_mock.assert_called_once_with(
+            {"1-A Booster Pack": 23},
+            update_steam_inventory=True,
+            focus_on_marketable_items=True,
+            profile_id=None,
+        )
+
+    @staticmethod
+    def test_create_then_sell_skips_failed_creations() -> None:
+        creation_results = {
+            "1-A Booster Pack": None,
+            "2-B Booster Pack": {"purchase_result": {"success": 0}},
+            "3-C Booster Pack": {"purchase_result": {"success": 1}},
+        }
+        prices = {
+            "1-A Booster Pack": 10,
+            "2-B Booster Pack": 20,
+            "3-C Booster Pack": 30,
+        }
+
+        with (
+            mock.patch(
+                "src.inventory_utils.create_booster_packs_for_batch",
+                return_value=creation_results,
+            ),
+            mock.patch(
+                "src.inventory_utils.sell_booster_packs_for_batch",
+                return_value={},
+            ) as sell_mock,
+            mock.patch("src.inventory_utils.update_and_save_next_creation_times"),
+        ):
+            inventory_utils.create_then_sell_booster_packs_for_batch(prices)
+
+        assert sell_mock.call_args.args[0] == {"3-C Booster Pack": 30}
 
     @staticmethod
     def test_update_and_save_next_creation_times() -> None:
@@ -2408,8 +2492,9 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
 
             next_creation_times = inventory_utils.update_and_save_next_creation_times(
                 {
-                    "1-A Booster Pack": {"success": 1},
+                    "1-A Booster Pack": {"purchase_result": {"success": 1}},
                     "2-B Booster Pack": None,
+                    "3-C Booster Pack": {"purchase_result": {"success": 0}},
                 },
                 next_creation_time_file_name=file_name,
             )
@@ -4684,7 +4769,7 @@ class TestBatchCreatePacksDeepMethods(unittest.TestCase):
         with (
             mock.patch(
                 "src.batch_create_packs.create_booster_pack",
-                return_value={"success": 1},
+                return_value={"purchase_result": {"success": 1}},
             ) as create_mock,
             mock.patch(
                 "src.batch_create_packs.update_and_save_next_creation_times",
@@ -4700,7 +4785,9 @@ class TestBatchCreatePacksDeepMethods(unittest.TestCase):
                 )
             )
 
-        assert creation_results == {"1286830-A Booster Pack": {"success": 1}}
+        assert creation_results == {
+            "1286830-A Booster Pack": {"purchase_result": {"success": 1}}
+        }
         assert next_creation_times == {"1286830": "14 Sep @ 10:48pm"}
         create_mock.assert_called_once_with(app_id="1286830", is_marketable=True)
 
