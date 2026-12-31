@@ -263,6 +263,31 @@ def test_migration_reports_duplicate_equivalent_candidates() -> None:
         assert any("duplicate equivalent" in message for message in skipped)
 
 
+def test_migration_rejects_conflicting_legacy_candidates() -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        root = Path(tmp_dir)
+        source = root / "source.json"
+        destination = root / "destination.json"
+        source.write_text(json.dumps({"1": 100, "2": 200}), encoding="utf-8")
+        conflicts: list[str] = []
+
+        with mock.patch(
+            "src.migrate_goo_cache._legacy_cache_key_for_app_id",
+            return_value="1:15:1",
+        ):
+            result = migrate_legacy_goo_cache(
+                str(source),
+                str(destination),
+                {},
+                conflicts=conflicts,
+            )
+
+        assert result == {}
+        assert len(conflicts) == 1
+        assert "conflicting legacy entries (1, 2)" in conflicts[0]
+        assert json.loads(destination.read_text(encoding="utf-8")) == {}
+
+
 def test_migration_reports_non_string_keys_and_cli_reports() -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         root = Path(tmp_dir)

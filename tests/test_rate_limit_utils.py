@@ -111,6 +111,10 @@ class TestRateLimiterMethods(unittest.TestCase):
         assert rate_limit_utils.parse_retry_after("7") == 7.0
         assert rate_limit_utils.parse_retry_after(http_date, now=1445412475) == 5.0
         assert rate_limit_utils.parse_retry_after(http_date, now=1445412485) == 0.0
+        naive_http_date = "Wed, 21 Oct 2015 07:28:00 -0000"
+        assert (
+            rate_limit_utils.parse_retry_after(naive_http_date, now=1445412475) == 5.0
+        )
         assert rate_limit_utils.parse_retry_after("-1") is None
         assert rate_limit_utils.parse_retry_after("invalid") is None
         assert rate_limit_utils.parse_retry_after(str(10**1000)) is None

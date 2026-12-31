@@ -345,6 +345,47 @@ class TestMarketListingDeepMethods(unittest.TestCase):
         sleep_mock.assert_called_once_with(0)
 
     @staticmethod
+    def test_get_listing_details_batch_saves_on_cooldown() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "listing_details.json")
+            saved_snapshots: list[dict] = []
+
+            def save_and_snapshot(data: dict, file_name: str) -> None:
+                saved_snapshots.append(dict(data))
+                json_utils.save_json(data, file_name)
+
+            with (
+                mock.patch(
+                    "src.market_listing.get_listing_details_with_retry_info",
+                    side_effect=[
+                        ({"1-A": {"item_nameid": 1}}, 200, None),
+                        ({"2-B": {"item_nameid": 2}}, 200, None),
+                    ],
+                ),
+                mock.patch(
+                    "src.market_listing.get_rate_limits",
+                    return_value={"max_num_queries": 1, "cooldown": 0},
+                ),
+                mock.patch("src.rate_limit_utils.time.sleep") as sleep_mock,
+                mock.patch(
+                    "src.market_listing.save_json",
+                    side_effect=save_and_snapshot,
+                ),
+            ):
+                all_details = market_listing.get_listing_details_batch(
+                    ["1-A", "2-B"],
+                    save_to_disk=True,
+                    listing_details_output_file_name=file_name,
+                )
+
+            assert [set(snapshot) for snapshot in saved_snapshots] == [
+                {"1-A"},
+                {"1-A", "2-B"},
+            ]
+            assert json_utils.load_json(file_name) == all_details
+            sleep_mock.assert_called_once_with(0)
+
+    @staticmethod
     def test_update_all_listing_details() -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             file_name = str(Path(tmp_dir) / "listing_details.json")

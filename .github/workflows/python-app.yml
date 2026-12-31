@@ -44,11 +44,14 @@ jobs:
     - name: Type-check with mypy
       run: |
         mypy src market_*.py
-    - name: Test with pytest
+    - name: Test with pytest and coverage
       run: |
         pytest --cov=./ --cov-report=xml
         coverage report --include='src/*.py' --fail-under=95
         coverage report --include='market_arbitrage.py,market_arbitrage_with_foil_cards.py,market_buzz_detector.py,market_gamble_detector.py' --fail-under=90
+        COVERAGE_FILE=/tmp/steam-market-coverage-branch pytest --cov=./ --cov-branch --cov-report=xml
+        COVERAGE_FILE=/tmp/steam-market-coverage-branch coverage report --include='src/*.py' --fail-under=93
+        COVERAGE_FILE=/tmp/steam-market-coverage-branch coverage report --include='market_arbitrage.py,market_arbitrage_with_foil_cards.py,market_buzz_detector.py,market_gamble_detector.py' --fail-under=90
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v5
       with:
