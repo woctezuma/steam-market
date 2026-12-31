@@ -1,6 +1,8 @@
 import ast
 import json
+import math
 import re
+from decimal import Decimal
 from typing import Any, TypeGuard
 from urllib.parse import unquote
 
@@ -59,6 +61,69 @@ def _is_border_color(value: Any) -> TypeGuard[int]:
 
 def is_valid_goo_value(value: Any) -> TypeGuard[int]:
     return type(value) is int and value >= 0
+
+
+def is_valid_fetched_at(value: Any) -> TypeGuard[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return False
+    try:
+        normalized = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(normalized) and value >= 0
+
+
+_CACHE_TTL_ERROR = "cache_ttl_seconds must be finite and non-negative."
+
+
+def validate_cache_ttl(cache_ttl_seconds: float | None) -> None:
+    if cache_ttl_seconds is not None and (
+        not math.isfinite(cache_ttl_seconds) or cache_ttl_seconds < 0
+    ):
+        raise ValueError(_CACHE_TTL_ERROR)
+
+
+def is_cache_entry_fresh(
+    fetched_at: Any,
+    cache_ttl_seconds: float | None,
+    now: float,
+) -> bool:
+    if cache_ttl_seconds is None:
+        return True
+    if not is_valid_fetched_at(fetched_at) or not math.isfinite(now):
+        return False
+    age = now - float(fetched_at)
+    return 0 <= age < cache_ttl_seconds
+
+
+def parse_goo_cache_entry(value: Any) -> tuple[int | None, float | None] | None:
+    if value is None or is_valid_goo_value(value):
+        return value, None
+    if not isinstance(value, dict):
+        return None
+
+    raw_value = value.get("value")
+    fetched_at = value.get("fetched_at")
+    if not (raw_value is None or is_valid_goo_value(raw_value)):
+        return None
+    if not is_valid_fetched_at(fetched_at):
+        return None
+    return raw_value, float(fetched_at)
+
+
+def make_goo_cache_payload(
+    values: dict[str, int | None],
+    fetched_at: dict[str, float],
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    for cache_key, value in values.items():
+        timestamp = fetched_at.get(cache_key)
+        payload[cache_key] = (
+            {"value": value, "fetched_at": timestamp}
+            if timestamp is not None
+            else value
+        )
+    return payload
 
 
 def _identity_text(value: Any) -> str | None:
@@ -166,7 +231,16 @@ def parse_goo_value_action(
 
 def _metadata_identity(
     metadata: GooValueMetadata,
-) -> tuple[str, int, int, str | None, str | None, str | None]:
+) -> tuple[
+    str,
+    int,
+    int,
+    str | None,
+    str | None,
+    str | None,
+    str | None,
+    str | None,
+]:
     return (
         metadata["app_id"],
         metadata["item_type"],
@@ -174,6 +248,8 @@ def _metadata_identity(
         metadata.get("market_hash_name"),
         metadata.get("class_id"),
         metadata.get("instance_id"),
+        metadata.get("context_id"),
+        metadata.get("asset_id"),
     )
 
 

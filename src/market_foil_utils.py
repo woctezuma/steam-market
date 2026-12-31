@@ -1,12 +1,20 @@
+import time
+from collections.abc import Callable
 from decimal import Decimal
+
+import requests
 
 from src.api_utils import CURRENCY_SYMBOL, get_rate_limits
 from src.goo_utils import (
     get_goo_cache_key,
     get_goo_value_metadata_from_listing_details,
+    is_cache_entry_fresh,
     is_valid_goo_value,
+    make_goo_cache_payload,
+    parse_goo_cache_entry,
     parse_goo_cache_key,
     parse_goo_value_response,
+    validate_cache_ttl,
     validate_goo_value_metadata,
 )
 from src.http_utils import http_get, update_cookie_from_response
@@ -20,7 +28,14 @@ from src.market_listing import (
 from src.market_search import load_all_listings
 from src.market_types import GooValueMetadata, ListingDetails
 from src.personal_info import get_cookie_dict
-from src.rate_limit_utils import RateLimiter
+from src.rate_limit_utils import (
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRY_BACKOFF_SECONDS,
+    RateLimiter,
+    get_retry_backoff,
+    is_retryable_status,
+    validate_retry_options,
+)
 from src.sack_of_gems import get_num_gems_per_sack_of_gems, load_sack_of_gems_price
 from src.utils import (
     TIMEOUT_IN_SECONDS,
@@ -34,6 +49,15 @@ from src.utils import (
 
 def get_steam_goo_value_url() -> str:
     return "https://steamcommunity.com/auction/ajaxgetgoovalueforitemtype/"
+
+
+def create_shared_rate_limiter() -> RateLimiter:
+    cookie = get_cookie_dict()
+    rate_limits = get_rate_limits(
+        "market_listing",
+        has_secured_cookie=bool(cookie),
+    )
+    return RateLimiter(rate_limits)
 
 
 def _load_listing_details(
@@ -139,13 +163,13 @@ def get_steam_goo_value_parameters(
     }
 
 
-def query_goo_value(
+def query_goo_value_with_status(
     app_id: str,
     item_type: int | None,
     *,
     border_color: int | None = None,
     verbose: bool = True,
-) -> int | None:
+) -> tuple[int | None, int | None]:
     metadata = validate_goo_value_metadata(
         {
             "app_id": app_id,
@@ -154,7 +178,7 @@ def query_goo_value(
         },
     )
     if metadata is None:
-        return None
+        return None, None
 
     cookie = get_cookie_dict()
     req_data = get_steam_goo_value_parameters(
@@ -163,21 +187,24 @@ def query_goo_value(
         border_color=metadata["border_color"],
         verbose=verbose,
     )
-    resp_data = http_get(
-        get_steam_goo_value_url(),
-        params=req_data,
-        cookie=cookie,
-        timeout=TIMEOUT_IN_SECONDS,
-    )
+    try:
+        resp_data = http_get(
+            get_steam_goo_value_url(),
+            params=req_data,
+            cookie=cookie,
+            timeout=TIMEOUT_IN_SECONDS,
+        )
+    except requests.RequestException:
+        return None, None
     cookie = update_cookie_from_response(cookie, resp_data)
 
     if not resp_data.ok:
-        return None
+        return None, resp_data.status_code
 
     try:
         payload = resp_data.json()
     except (TypeError, ValueError):
-        return None
+        return None, resp_data.status_code
 
     goo_value = parse_goo_value_response(payload)
     if verbose and goo_value is not None and goo_value > 0:
@@ -186,7 +213,23 @@ def query_goo_value(
             f"Border color: {border_color} ; Goo value: {goo_value} gems",
         )
 
-    return goo_value
+    return goo_value, resp_data.status_code
+
+
+def query_goo_value(
+    app_id: str,
+    item_type: int | None,
+    *,
+    border_color: int | None = None,
+    verbose: bool = True,
+) -> int | None:
+    value, _ = query_goo_value_with_status(
+        app_id,
+        item_type,
+        border_color=border_color,
+        verbose=verbose,
+    )
+    return value
 
 
 def get_listings_for_foil_cards(
@@ -330,11 +373,11 @@ def filter_listings_with_arbitrary_price_threshold(
     return filtered_cheapest_listing_hashes
 
 
-def load_all_goo_details(
+def load_goo_cache_with_freshness(
     goo_details_file_name: str | None = None,
     *,
     verbose: bool = True,
-) -> dict[str, int | None]:
+) -> tuple[dict[str, int | None], dict[str, float]]:
     if goo_details_file_name is None:
         goo_details_file_name = get_goo_details_file_name_for_foil_cards()
 
@@ -343,20 +386,57 @@ def load_all_goo_details(
     except FileNotFoundError:
         loaded_goo_details = {}
 
-    all_goo_details = loaded_goo_details if isinstance(loaded_goo_details, dict) else {}
+    all_goo_details: dict[str, int | None] = {}
+    fetched_at: dict[str, float] = {}
+    if isinstance(loaded_goo_details, dict):
+        for cache_key, raw_value in loaded_goo_details.items():
+            if not isinstance(cache_key, str):
+                continue
+            parsed = parse_goo_cache_entry(raw_value)
+            if parsed is None:
+                all_goo_details[cache_key] = None
+                continue
+            value, timestamp = parsed
+            all_goo_details[cache_key] = value
+            if timestamp is not None:
+                fetched_at[cache_key] = timestamp
+
     if verbose:
         print(f"Loading {len(all_goo_details)} goo details from disk.")
 
-    return all_goo_details
+    return all_goo_details, fetched_at
+
+
+def load_all_goo_details(
+    goo_details_file_name: str | None = None,
+    *,
+    verbose: bool = True,
+) -> dict[str, int | None]:
+    values, _ = load_goo_cache_with_freshness(
+        goo_details_file_name,
+        verbose=verbose,
+    )
+    return values
+
+
+def save_goo_cache_with_freshness(
+    all_goo_details: dict[str, int | None],
+    fetched_at: dict[str, float],
+    goo_details_file_name: str | None = None,
+) -> None:
+    if goo_details_file_name is None:
+        goo_details_file_name = get_goo_details_file_name_for_foil_cards()
+    save_json(
+        make_goo_cache_payload(all_goo_details, fetched_at),
+        goo_details_file_name,
+    )
 
 
 def save_all_goo_details(
     all_goo_details: dict[str, int | None],
     goo_details_file_name: str | None = None,
 ) -> None:
-    if goo_details_file_name is None:
-        goo_details_file_name = get_goo_details_file_name_for_foil_cards()
-    save_json(all_goo_details, goo_details_file_name)
+    save_goo_cache_with_freshness(all_goo_details, {}, goo_details_file_name)
 
 
 def get_goo_cache_key_for_listing(
@@ -386,8 +466,11 @@ def filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
     *,
     all_listing_details: dict[str, ListingDetails] | None = None,
     force_refresh: bool = False,
+    cache_ttl_seconds: float | None = None,
+    clock: Callable[[], float] | None = None,
     verbose: bool = True,
 ) -> list[str]:
+    validate_cache_ttl(cache_ttl_seconds)
     if force_refresh or all_listing_details is None:
         return list(filtered_cheapest_listing_hashes)
 
@@ -396,10 +479,11 @@ def filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
             get_goo_details_file_name_for_foil_cards()
         )
 
-    previously_downloaded_all_goo_details = load_all_goo_details(
+    previously_downloaded_all_goo_details, fetched_at = load_goo_cache_with_freshness(
         goo_details_file_name_for_for_foil_cards,
         verbose=verbose,
     )
+    now = (clock or time.time)() if cache_ttl_seconds is not None else None
 
     filtered_listing_hashes = []
     for listing_hash in filtered_cheapest_listing_hashes:
@@ -414,6 +498,14 @@ def filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
                 cache_key,
             )
             is not None
+            and (
+                now is None
+                or is_cache_entry_fresh(
+                    fetched_at.get(cache_key),
+                    cache_ttl_seconds,
+                    now,
+                )
+            )
         ):
             continue
         filtered_listing_hashes.append(listing_hash)
@@ -539,10 +631,13 @@ def find_listing_hashes_with_unknown_goo_value(
     all_goo_details: dict[str, int | None],
     *,
     all_listing_details: dict[str, ListingDetails] | None = None,
+    unusable_goo_cache_keys: set[str] | None = None,
     verbose: bool = True,
 ) -> list[str]:
     if all_listing_details is None:
         all_listing_details = {}
+    if unusable_goo_cache_keys is None:
+        unusable_goo_cache_keys = set()
 
     unreliable_listing_hashes = set(listing_hashes_with_unreliable_goo_details)
     listing_hashes_with_unknown_goo_value = []
@@ -557,7 +652,7 @@ def find_listing_hashes_with_unknown_goo_value(
         )
         goo_value = (
             _get_cached_goo_value(all_goo_details, cache_key)
-            if cache_key is not None
+            if cache_key is not None and cache_key not in unusable_goo_cache_keys
             else None
         )
         if goo_value is None:
@@ -581,6 +676,7 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
     sack_of_gems_price_in_euros: Decimal | None = None,
     *,
     all_listing_details: dict[str, ListingDetails] | None = None,
+    unusable_goo_cache_keys: set[str] | None = None,
     retrieve_gem_price_from_scratch: bool = True,
     verbose: bool = True,
 ) -> dict[str, dict[str, Decimal | int]]:
@@ -603,6 +699,8 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
         listing_hashes_with_unreliable_goo_details = []
     if listing_hashes_with_unknown_goo_value is None:
         listing_hashes_with_unknown_goo_value = []
+    if unusable_goo_cache_keys is None:
+        unusable_goo_cache_keys = set()
 
     unreliable_listing_hashes = set(listing_hashes_with_unreliable_goo_details)
     unknown_value_listing_hashes = set(listing_hashes_with_unknown_goo_value)
@@ -622,7 +720,7 @@ def determine_whether_an_arbitrage_might_exist_for_foil_cards(
         )
         goo_value_in_gems = (
             _get_cached_goo_value(all_goo_details, cache_key)
-            if cache_key is not None
+            if cache_key is not None and cache_key not in unusable_goo_cache_keys
             else None
         )
         if listing_hash in unknown_value_listing_hashes or goo_value_in_gems is None:
@@ -739,8 +837,17 @@ def download_missing_goo_details(
     num_queries_between_save: int = 100,
     *,
     force_refresh: bool = False,
+    cache_ttl_seconds: float | None = None,
+    rate_limiter: RateLimiter | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    refresh_failures: set[str] | None = None,
     verbose: bool = True,
 ) -> dict[str, int | None]:
+    validate_cache_ttl(cache_ttl_seconds)
+    validate_retry_options(max_retries, retry_backoff_seconds)
     if goo_details_file_name_for_for_foil_cards is None:
         goo_details_file_name_for_for_foil_cards = (
             get_goo_details_file_name_for_foil_cards()
@@ -752,10 +859,13 @@ def download_missing_goo_details(
         all_listing_details,
         listing_details_output_file_name,
     )
-    all_goo_details: dict[str, int | None] = load_all_goo_details(
+    all_goo_details, fetched_at = load_goo_cache_with_freshness(
         goo_details_file_name_for_for_foil_cards,
         verbose=verbose,
     )
+    current_time = clock or time.time
+    sleep_fn = sleep or time.sleep
+    now = current_time() if cache_ttl_seconds is not None else None
     app_ids = set(groups_by_app_id)
     metadata_by_cache_key: dict[str, GooValueMetadata] = {}
 
@@ -772,56 +882,78 @@ def download_missing_goo_details(
 
         cache_key = get_goo_cache_key(metadata)
         is_enforced = force_refresh or app_id in enforced_app_ids_to_process
-        if (
-            not is_enforced
-            and _get_cached_goo_value(all_goo_details, cache_key) is not None
-        ):
+        cached_value = _get_cached_goo_value(all_goo_details, cache_key)
+        cache_is_fresh = now is None or is_cache_entry_fresh(
+            fetched_at.get(cache_key),
+            cache_ttl_seconds,
+            now,
+        )
+        if not is_enforced and cached_value is not None and cache_is_fresh:
             continue
         metadata_by_cache_key[cache_key] = metadata
 
     cookie = get_cookie_dict()
-    rate_limits = get_rate_limits(
-        "market_listing",
-        has_secured_cookie=bool(cookie),
-    )
+    if rate_limiter is None:
+        rate_limits = get_rate_limits(
+            "market_listing",
+            has_secured_cookie=bool(cookie),
+        )
+        rate_limiter = RateLimiter(rate_limits)
+    limiter = rate_limiter
 
     def save_temporary_data() -> None:
-        save_all_goo_details(
+        save_goo_cache_with_freshness(
             all_goo_details,
+            fetched_at,
             goo_details_file_name_for_for_foil_cards,
         )
 
-    rate_limiter = RateLimiter(rate_limits, on_cooldown=save_temporary_data)
     query_count = 0
+    with limiter.cooldown_callback(save_temporary_data):
+        for cache_key in sorted(
+            metadata_by_cache_key,
+            key=lambda key: tuple(int(part) for part in key.split(":")),
+        ):
+            metadata = metadata_by_cache_key[cache_key]
+            previous_value = _get_cached_goo_value(all_goo_details, cache_key)
+            for attempt in range(max_retries + 1):
+                limiter.before_query()
+                goo_value, status_code = query_goo_value_with_status(
+                    app_id=metadata["app_id"],
+                    item_type=metadata["item_type"],
+                    border_color=metadata["border_color"],
+                    verbose=verbose,
+                )
+                query_count += 1
 
-    for cache_key in sorted(
-        metadata_by_cache_key,
-        key=lambda key: tuple(int(part) for part in key.split(":")),
-    ):
-        metadata = metadata_by_cache_key[cache_key]
-        rate_limiter.before_query()
-        goo_value = query_goo_value(
-            app_id=metadata["app_id"],
-            item_type=metadata["item_type"],
-            border_color=metadata["border_color"],
-            verbose=verbose,
-        )
-        query_count += 1
-        all_goo_details[cache_key] = goo_value
+                if goo_value is not None:
+                    all_goo_details[cache_key] = goo_value
+                    fetched_at[cache_key] = current_time()
+                    if refresh_failures is not None:
+                        refresh_failures.discard(cache_key)
+                    break
 
-        if query_count % num_queries_between_save == 0:
-            print(f"Saving after {query_count} queries.")
-            save_all_goo_details(
-                all_goo_details,
-                goo_details_file_name_for_for_foil_cards,
-            )
+                if is_retryable_status(status_code) and attempt < max_retries:
+                    sleep_fn(get_retry_backoff(attempt, retry_backoff_seconds))
+                    continue
+
+                if refresh_failures is not None:
+                    refresh_failures.add(cache_key)
+                if previous_value is None:
+                    all_goo_details[cache_key] = None
+                    fetched_at.pop(cache_key, None)
+                print(
+                    f"Goo value refresh failed for {cache_key}; keeping previous data."
+                )
+                break
+
+            if query_count % num_queries_between_save == 0:
+                print(f"Saving after {query_count} queries.")
+                save_temporary_data()
 
     if query_count > 0:
         print(f"Final save after {query_count} queries.")
-        save_all_goo_details(
-            all_goo_details,
-            goo_details_file_name_for_for_foil_cards,
-        )
+        save_temporary_data()
 
     return all_goo_details
 

@@ -1,6 +1,8 @@
 import json
 from typing import Any
 
+import pytest
+
 from src import goo_utils
 from tests.helpers import MOCK_LISTING_HTML, MOCK_LISTING_HTML_SSR
 
@@ -63,6 +65,9 @@ def test_parse_metadata_from_node_rejects_conflicts_and_malformed_actions() -> N
     matching_action = make_action(item_type=3)
     matching_action["link"] = matching_action["link"].replace("'123'", "'124'")
     node["assets"]["753"]["6"]["124"]["owner_actions"] = [matching_action]
+    assert goo_utils.parse_goo_value_metadata_from_node(node) is None
+
+    del node["assets"]["753"]["6"]["124"]
     assert goo_utils.parse_goo_value_metadata_from_node(node) == {
         "app_id": "753",
         "item_type": 3,
@@ -71,7 +76,7 @@ def test_parse_metadata_from_node_rejects_conflicts_and_malformed_actions() -> N
         "asset_id": "123",
     }
 
-    node["assets"]["753"]["6"]["124"]["owner_actions"] = [
+    node["assets"]["753"]["6"]["123"]["owner_actions"] = [
         {"name": "Turn into Gems...", "link": "javascript:GetGooValue( bad )"},
     ]
     assert goo_utils.parse_goo_value_metadata_from_node(node) is None
@@ -413,3 +418,19 @@ def test_listing_details_require_resolved_context_asset_pair() -> None:
         )
         is None
     )
+
+
+def test_cache_freshness_and_entry_validation_reject_invalid_values() -> None:
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        goo_utils.validate_cache_ttl(-1)
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        goo_utils.validate_cache_ttl(float("nan"))
+
+    assert goo_utils.is_cache_entry_fresh(None, None, 0.0)
+    assert not goo_utils.is_cache_entry_fresh(None, 10, 0.0)
+    assert not goo_utils.is_cache_entry_fresh(10, 10, float("nan"))
+    assert not goo_utils.is_cache_entry_fresh(100, 10, 90.0)
+    assert goo_utils.parse_goo_cache_entry("bad") is None
+    assert goo_utils.parse_goo_cache_entry({"value": "bad", "fetched_at": 1}) is None
+    assert goo_utils.parse_goo_cache_entry({"value": 1, "fetched_at": "bad"}) is None
+    assert not goo_utils.is_valid_fetched_at(10**1000)

@@ -41,6 +41,11 @@ class GooValueMetadata(GooValueMetadataIdentity):
     border_color: int
 
 
+class GooCacheEntry(TypedDict):
+    value: int | None
+    fetched_at: float
+
+
 class ListingDetails(ItemNameId, total=False):
     item_type_no: int | None
     goo_app_id: str | None
@@ -50,6 +55,7 @@ class ListingDetails(ItemNameId, total=False):
     instance_id: str | None
     context_id: str | None
     asset_id: str | None
+    fetched_at: float | None
     bid: Decimal
     ask: Decimal
     bid_volume: int

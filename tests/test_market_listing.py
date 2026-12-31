@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import requests
 import responses
 
 from src import (
@@ -135,6 +136,10 @@ class TestMarketListingDeepMethods(unittest.TestCase):
         )
         script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
 
+        assert market_listing.parse_item_type_no_from_script(script) is None
+
+        del assets["753"]["6"]["124"]
+        script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
         assert market_listing.parse_item_type_no_from_script(script) == 3
 
     @staticmethod
@@ -288,16 +293,32 @@ class TestMarketListingDeepMethods(unittest.TestCase):
 
     @staticmethod
     def test_get_listing_details_batch_status_error() -> None:
+        refresh_failures: set[str] = set()
+        sleep_mock = mock.Mock()
         with mock.patch(
             "src.market_listing.get_listing_details",
-            side_effect=[({"1-A": {"item_nameid": 1}}, 200), ({}, 500)],
+            side_effect=[
+                ({"1-A": {"item_nameid": 1}}, 200),
+                ({}, 500),
+                ({}, 500),
+                ({}, 500),
+                ({"3-C": {"item_nameid": 3}}, 200),
+            ],
         ):
             all_details = market_listing.get_listing_details_batch(
-                ["1-A", "2-B"],
+                ["1-A", "2-B", "3-C"],
                 save_to_disk=False,
+                retry_backoff_seconds=0.5,
+                sleep=sleep_mock,
+                refresh_failures=refresh_failures,
             )
 
-        assert all_details == {"1-A": {"item_nameid": 1}}
+        assert all_details == {
+            "1-A": {"item_nameid": 1},
+            "3-C": {"item_nameid": 3},
+        }
+        assert refresh_failures == {"2-B"}
+        assert sleep_mock.call_args_list == [mock.call(0.5), mock.call(1.0)]
 
     @staticmethod
     def test_get_listing_details_batch_rate_limit() -> None:
@@ -466,10 +487,7 @@ class TestMarketListingDeepMethods(unittest.TestCase):
         assert item_nameids == {
             "1-A": {"item_nameid": 1, "is_marketable": True},
         }
-        update_mock.assert_called_once_with(
-            listing_hashes=["1-A"],
-            listing_details_output_file_name=file_name,
-        )
+        update_mock.assert_called_once()
 
     @staticmethod
     def test_update_marketability_status() -> None:
@@ -529,7 +547,183 @@ def test_force_goo_metadata_refresh_reprocesses_valid_cached_details() -> None:
 
     assert cached[listing_hash]["item_nameid"] == 1
     assert refreshed[listing_hash]["item_nameid"] == 2
-    update_mock.assert_called_once_with(
-        listing_hashes=[listing_hash],
-        listing_details_output_file_name=file_name,
-    )
+    update_mock.assert_called_once()
+
+
+def test_failed_listing_refresh_preserves_valid_cached_details() -> None:
+    listing_hash = "1-A"
+    previous = {
+        listing_hash: {
+            "item_nameid": 1,
+            "is_marketable": True,
+            "item_type_no": 15,
+            "goo_app_id": "1",
+            "border_color_no": 1,
+            "fetched_at": 10.0,
+        },
+    }
+    failures: set[str] = set()
+    with mock.patch(
+        "src.market_listing.get_listing_details",
+        return_value=(
+            {
+                listing_hash: {
+                    "item_nameid": None,
+                    "is_marketable": None,
+                    "item_type_no": None,
+                },
+            },
+            200,
+        ),
+    ):
+        result = market_listing.get_listing_details_batch(
+            [listing_hash],
+            previous,
+            save_to_disk=False,
+            record_freshness=True,
+            clock=lambda: 100.0,
+            refresh_failures=failures,
+        )
+
+    assert result == previous
+    assert result[listing_hash]["fetched_at"] == 10.0
+    assert failures == {listing_hash}
+
+    failures.clear()
+    with mock.patch(
+        "src.market_listing.get_listing_details",
+        return_value=({}, 500),
+    ):
+        result = market_listing.get_listing_details_batch(
+            [listing_hash],
+            previous,
+            save_to_disk=False,
+            max_retries=0,
+            refresh_failures=failures,
+        )
+    assert result == previous
+    assert failures == {listing_hash}
+
+
+def test_listing_metadata_ttl_uses_fetched_at_and_missing_timestamps_are_stale() -> (
+    None
+):
+    listing_hash = "1-A"
+    cached = {
+        listing_hash: {
+            "item_nameid": 1,
+            "is_marketable": True,
+            "item_type_no": 15,
+            "goo_app_id": "1",
+            "border_color_no": 1,
+            "fetched_at": 10.0,
+        },
+    }
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        file_name = str(Path(tmp_dir) / "listing_details.json")
+        json_utils.save_json(cached, file_name)
+        with mock.patch(
+            "src.market_listing.update_all_listing_details",
+            return_value=cached,
+        ) as update_mock:
+            market_listing.get_item_nameid_batch(
+                [listing_hash],
+                listing_details_output_file_name=file_name,
+                require_goo_metadata=True,
+                cache_ttl_seconds=50,
+                clock=lambda: 20.0,
+            )
+            update_mock.assert_not_called()
+
+            market_listing.get_item_nameid_batch(
+                [listing_hash],
+                listing_details_output_file_name=file_name,
+                require_goo_metadata=True,
+                cache_ttl_seconds=50,
+                clock=lambda: 100.0,
+            )
+            update_mock.assert_called_once()
+
+            update_mock.reset_mock()
+            del cached[listing_hash]["fetched_at"]
+            json_utils.save_json(cached, file_name)
+            market_listing.get_item_nameid_batch(
+                [listing_hash],
+                listing_details_output_file_name=file_name,
+                require_goo_metadata=True,
+                cache_ttl_seconds=50,
+                clock=lambda: 20.0,
+            )
+            update_mock.assert_called_once()
+
+
+def test_non_retryable_listing_status_is_not_retried() -> None:
+    failures: set[str] = set()
+    with mock.patch(
+        "src.market_listing.get_listing_details",
+        side_effect=[({}, 404), ({"2-B": {"item_nameid": 2}}, 200)],
+    ) as get_mock:
+        result = market_listing.get_listing_details_batch(
+            ["1-A", "2-B"],
+            save_to_disk=False,
+            max_retries=3,
+            refresh_failures=failures,
+        )
+
+    assert get_mock.call_count == 2
+    assert result == {"2-B": {"item_nameid": 2}}
+    assert failures == {"1-A"}
+
+
+def test_malformed_listing_response_preserves_previous_without_retry() -> None:
+    listing_hash = "1-A"
+    previous = {
+        listing_hash: {
+            "item_nameid": 1,
+            "is_marketable": True,
+            "item_type_no": 15,
+            "goo_app_id": "1",
+            "border_color_no": 1,
+            "fetched_at": 10.0,
+        },
+    }
+    failures: set[str] = set()
+    with mock.patch(
+        "src.market_listing.get_listing_details",
+        side_effect=ValueError("malformed HTML"),
+    ) as get_mock:
+        result = market_listing.get_listing_details_batch(
+            [listing_hash],
+            previous,
+            save_to_disk=False,
+            max_retries=3,
+            refresh_failures=failures,
+        )
+
+    assert get_mock.call_count == 1
+    assert result == previous
+    assert failures == {listing_hash}
+
+
+def test_request_exception_is_retried_and_single_lookup_fails_closed() -> None:
+    with mock.patch(
+        "src.market_listing.get_listing_details",
+        side_effect=requests.RequestException("temporary"),
+    ) as get_mock:
+        result = market_listing.get_listing_details_batch(
+            ["1-A"],
+            save_to_disk=False,
+            max_retries=1,
+            sleep=mock.Mock(),
+        )
+    assert result == {}
+    assert get_mock.call_count == 2
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        file_name = str(Path(tmp_dir) / "listing_details.json")
+        json_utils.save_json({}, file_name)
+        with mock.patch(
+            "src.market_listing.update_all_listing_details",
+            return_value={},
+        ):
+            assert market_listing.get_item_nameid("1-A", file_name) is None

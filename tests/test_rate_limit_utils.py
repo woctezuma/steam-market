@@ -1,6 +1,8 @@
 import unittest
 from unittest import mock
 
+import pytest
+
 from src import (
     rate_limit_utils,
 )
@@ -43,3 +45,38 @@ class TestRateLimiterMethods(unittest.TestCase):
 
         sleep_mock.assert_not_called()
         assert limiter.query_count == 1
+
+    @staticmethod
+    def test_temporary_cooldown_callbacks_are_shared_and_removed() -> None:
+        events: list[object] = []
+        limiter = rate_limit_utils.RateLimiter(
+            {"max_num_queries": 1, "cooldown": 0},
+            on_cooldown=lambda: events.append("base"),
+        )
+        with mock.patch("src.rate_limit_utils.time.sleep"):
+            with limiter.cooldown_callback(lambda: events.append("shared")):
+                limiter.before_query()
+                limiter.before_query()
+            limiter.before_query()
+
+        assert events == ["base", "shared", "base"]
+        assert limiter.query_count == 1
+
+    @staticmethod
+    def test_retry_backoff_is_bounded() -> None:
+        assert rate_limit_utils.get_retry_backoff(0, 0.5) == 0.5
+        assert rate_limit_utils.get_retry_backoff(1, 0.5) == 1.0
+        assert rate_limit_utils.get_retry_backoff(20, 0.5) == 30.0
+        assert rate_limit_utils.is_retryable_status(429)
+        assert rate_limit_utils.is_retryable_status(500)
+        assert not rate_limit_utils.is_retryable_status(404)
+        assert rate_limit_utils.is_retryable_status(None)
+
+    @staticmethod
+    def test_invalid_retry_options_are_rejected() -> None:
+        with pytest.raises(ValueError, match="non-negative"):
+            rate_limit_utils.validate_retry_options(-1, 1.0)
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            rate_limit_utils.validate_retry_options(1, -0.1)
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            rate_limit_utils.validate_retry_options(1, float("nan"))

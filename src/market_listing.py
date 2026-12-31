@@ -1,22 +1,34 @@
 # Objective: retrieve i) the item name id of a listing, and ii) whether a *crafted* item would really be marketable.
+import time
+from collections.abc import Callable
 from http import HTTPStatus
 
+import requests
 from bs4 import BeautifulSoup
 
 from src.api_utils import STEAM_CURRENCY_CODE, get_rate_limits
 from src.goo_utils import (
     get_goo_value_metadata_from_listing_details,
+    is_cache_entry_fresh,
     parse_goo_value_action,
     parse_goo_value_metadata_from_html,
     parse_goo_value_metadata_from_script,
     parse_goo_value_metadata_from_ssr,
+    validate_cache_ttl,
 )
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_search import load_all_listings
 from src.market_types import ItemNameId, ListingDetails
 from src.personal_info import get_cookie_dict
-from src.rate_limit_utils import RateLimiter
+from src.rate_limit_utils import (
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRY_BACKOFF_SECONDS,
+    RateLimiter,
+    get_retry_backoff,
+    is_retryable_status,
+    validate_retry_options,
+)
 from src.utils import (
     LISTING_TIMEOUT_IN_SECONDS,
     find_first_value_for_key,
@@ -252,52 +264,140 @@ def get_listing_details(
     return listing_details, status_code
 
 
+def _has_complete_item_fields(listing_details: ListingDetails | None) -> bool:
+    if listing_details is None:
+        return False
+    item_nameid = listing_details.get("item_nameid")
+    is_marketable = listing_details.get("is_marketable")
+    return type(item_nameid) is int and item_nameid > 0 and type(is_marketable) is bool
+
+
+def _has_valid_goo_metadata(
+    listing_hash: str,
+    listing_details: ListingDetails | None,
+) -> bool:
+    return (
+        get_goo_value_metadata_from_listing_details(
+            listing_hash,
+            listing_details,
+        )
+        is not None
+    )
+
+
+def _merge_refreshed_listing_details(
+    listing_hash: str,
+    previous: ListingDetails | None,
+    fresh: ListingDetails | None,
+    refresh_failures: set[str] | None,
+) -> tuple[ListingDetails | None, bool]:
+    if fresh is None:
+        if refresh_failures is not None:
+            refresh_failures.add(listing_hash)
+        return previous, False
+
+    previous_goo_valid = _has_valid_goo_metadata(listing_hash, previous)
+    fresh_goo_valid = _has_valid_goo_metadata(listing_hash, fresh)
+    previous_items_complete = _has_complete_item_fields(previous)
+    fresh_items_complete = _has_complete_item_fields(fresh)
+    if (previous_goo_valid and not fresh_goo_valid) or (
+        previous_items_complete and not fresh_items_complete
+    ):
+        if refresh_failures is not None:
+            refresh_failures.add(listing_hash)
+        return previous, False
+
+    return fresh, True
+
+
 def get_listing_details_batch(
     listing_hashes: list[str] | dict[str, dict],
     all_listing_details: dict[str, ListingDetails] | None = None,
     *,
     save_to_disk: bool = True,
     listing_details_output_file_name: str | None = None,
+    rate_limiter: RateLimiter | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    record_freshness: bool = False,
+    refresh_failures: set[str] | None = None,
 ) -> dict[str, ListingDetails]:
+    validate_retry_options(max_retries, retry_backoff_seconds)
     if listing_details_output_file_name is None:
         listing_details_output_file_name = get_listing_details_output_file_name()
 
     cookie = get_cookie_dict()
     has_secured_cookie = bool(len(cookie) > 0)
-
-    rate_limits = get_rate_limits(
-        "market_listing",
-        has_secured_cookie=has_secured_cookie,
-    )
+    if rate_limiter is None:
+        rate_limits = get_rate_limits(
+            "market_listing",
+            has_secured_cookie=has_secured_cookie,
+        )
+        rate_limiter = RateLimiter(rate_limits)
 
     if all_listing_details is None:
         all_listing_details = {}
 
     num_listings = len(listing_hashes)
+    current_time = clock or time.time
+    sleep_fn = sleep or time.sleep
 
     def save_temporary_data() -> None:
         if save_to_disk:
             save_json(all_listing_details, listing_details_output_file_name)
 
-    rate_limiter = RateLimiter(rate_limits, on_cooldown=save_temporary_data)
+    with rate_limiter.cooldown_callback(save_temporary_data):
+        for count, listing_hash in enumerate(listing_hashes):
+            if (count + 1) % 100 == 0:
+                print(f"[{count + 1}/{num_listings}]")
 
-    for count, listing_hash in enumerate(listing_hashes):
-        if (count + 1) % 100 == 0:
-            print(f"[{count + 1}/{num_listings}]")
+            previous = all_listing_details.get(listing_hash)
+            for attempt in range(max_retries + 1):
+                rate_limiter.before_query()
+                try:
+                    fresh_details, status_code = get_listing_details(
+                        listing_hash=listing_hash,
+                        cookie=cookie,
+                    )
+                except requests.RequestException:
+                    fresh_details, status_code = {}, None
+                except (ValueError, TypeError, KeyError, IndexError):
+                    fresh_details, status_code = {}, HTTPStatus.OK
 
-        rate_limiter.before_query()
-        listing_details, status_code = get_listing_details(
-            listing_hash=listing_hash,
-            cookie=cookie,
-        )
+                if status_code == HTTPStatus.OK:
+                    fresh = fresh_details.get(listing_hash)
+                    merged, used_fresh = _merge_refreshed_listing_details(
+                        listing_hash,
+                        previous,
+                        fresh,
+                        refresh_failures,
+                    )
+                    if merged is not None:
+                        if (
+                            used_fresh
+                            and record_freshness
+                            and fresh is not None
+                            and (
+                                _has_complete_item_fields(fresh)
+                                or _has_valid_goo_metadata(listing_hash, fresh)
+                            )
+                        ):
+                            fresh["fetched_at"] = current_time()
+                        all_listing_details[listing_hash] = merged
+                    break
 
-        if status_code != HTTPStatus.OK:
-            print(
-                f"Wrong status code ({status_code}) for {listing_hash} after {rate_limiter.query_count} queries.",
-            )
-            break
+                if is_retryable_status(status_code) and attempt < max_retries:
+                    sleep_fn(get_retry_backoff(attempt, retry_backoff_seconds))
+                    continue
 
-        all_listing_details.update(listing_details)
+                print(
+                    f"Wrong status code ({status_code}) for {listing_hash} after {rate_limiter.query_count} queries.",
+                )
+                if refresh_failures is not None:
+                    refresh_failures.add(listing_hash)
+                break
 
     if save_to_disk:
         save_json(all_listing_details, listing_details_output_file_name)
@@ -308,6 +408,14 @@ def get_listing_details_batch(
 def update_all_listing_details(
     listing_hashes: list[str] | dict[str, dict] | None = None,
     listing_details_output_file_name: str | None = None,
+    *,
+    rate_limiter: RateLimiter | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    record_freshness: bool = False,
+    refresh_failures: set[str] | None = None,
 ) -> dict[str, ListingDetails]:
     # Caveat: this is mostly useful if download_all_listing_details() failed in the middle of the process, and you want
     # to restart the process without risking losing anything, in case the process fails again.
@@ -331,6 +439,13 @@ def update_all_listing_details(
         all_listing_details,
         save_to_disk=True,
         listing_details_output_file_name=listing_details_output_file_name,
+        rate_limiter=rate_limiter,
+        max_retries=max_retries,
+        retry_backoff_seconds=retry_backoff_seconds,
+        clock=clock,
+        sleep=sleep,
+        record_freshness=record_freshness,
+        refresh_failures=refresh_failures,
     )
 
 
@@ -366,7 +481,8 @@ def get_item_nameid(
             listing_hashes=[listing_hash],
             listing_details_output_file_name=listing_details_output_file_name,
         )
-        item_nameid = listing_details[listing_hash]["item_nameid"]
+        details = listing_details.get(listing_hash)
+        item_nameid = details.get("item_nameid") if details is not None else None
 
     return item_nameid
 
@@ -378,12 +494,39 @@ def get_item_nameid_batch(
     *,
     require_goo_metadata: bool = False,
     force_goo_metadata_refresh: bool = False,
+    cache_ttl_seconds: float | None = None,
+    rate_limiter: RateLimiter | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    refresh_failures: set[str] | None = None,
 ) -> dict[str, ItemNameId]:
+    validate_cache_ttl(cache_ttl_seconds)
+    validate_retry_options(max_retries, retry_backoff_seconds)
     if listing_hashes_to_forcefully_process is None:
         listing_hashes_to_forcefully_process = []
 
     if listing_details_output_file_name is None:
         listing_details_output_file_name = get_listing_details_output_file_name()
+
+    current_time = clock or time.time
+    now = current_time() if cache_ttl_seconds is not None else None
+
+    def update_details(
+        hashes: list[str] | dict[str, dict],
+    ) -> dict[str, ListingDetails]:
+        return update_all_listing_details(
+            listing_hashes=hashes,
+            listing_details_output_file_name=listing_details_output_file_name,
+            rate_limiter=rate_limiter,
+            max_retries=max_retries,
+            retry_backoff_seconds=retry_backoff_seconds,
+            clock=clock,
+            sleep=sleep,
+            record_freshness=cache_ttl_seconds is not None,
+            refresh_failures=refresh_failures,
+        )
 
     try:
         listing_details = load_json(listing_details_output_file_name)
@@ -392,24 +535,31 @@ def get_item_nameid_batch(
         listing_hashes_to_process = []
         for listing_hash in listing_hashes:
             item_nameids[listing_hash] = {}
-            try:
-                item_nameid = listing_details[listing_hash]["item_nameid"]
-                is_marketable = listing_details[listing_hash]["is_marketable"]
+            details = listing_details.get(listing_hash)
+            if details is None:
+                listing_hashes_to_process.append(listing_hash)
+                continue
 
-                item_nameids[listing_hash]["item_nameid"] = item_nameid
-                item_nameids[listing_hash]["is_marketable"] = is_marketable
-                if item_nameid is None or is_marketable is None:
-                    listing_hashes_to_process.append(listing_hash)
-                if (
-                    require_goo_metadata
-                    and get_goo_value_metadata_from_listing_details(
-                        listing_hash,
-                        listing_details[listing_hash],
-                    )
-                    is None
-                ):
-                    listing_hashes_to_process.append(listing_hash)
-            except KeyError:
+            item_nameid = details.get("item_nameid")
+            is_marketable = details.get("is_marketable")
+            item_nameids[listing_hash]["item_nameid"] = item_nameid
+            item_nameids[listing_hash]["is_marketable"] = is_marketable
+            if item_nameid is None or is_marketable is None:
+                listing_hashes_to_process.append(listing_hash)
+            if (
+                require_goo_metadata
+                and get_goo_value_metadata_from_listing_details(
+                    listing_hash,
+                    details,
+                )
+                is None
+            ):
+                listing_hashes_to_process.append(listing_hash)
+            if now is not None and not is_cache_entry_fresh(
+                details.get("fetched_at"),
+                cache_ttl_seconds,
+                now,
+            ):
                 listing_hashes_to_process.append(listing_hash)
 
         listing_hashes_to_process += listing_hashes_to_forcefully_process
@@ -418,39 +568,34 @@ def get_item_nameid_batch(
         listing_hashes_to_process = list(dict.fromkeys(listing_hashes_to_process))
 
         if listing_hashes_to_process:
-            listing_details = update_all_listing_details(
-                listing_hashes=listing_hashes_to_process.copy(),
-                listing_details_output_file_name=listing_details_output_file_name,
-            )
+            listing_details = update_details(listing_hashes_to_process.copy())
 
             for listing_hash in listing_hashes_to_process:
                 if listing_hash not in item_nameids:
-                    # This happens if the listing hash is:
-                    # - fed through 'listing_hashes_to_forcefully_process'
-                    # - yet not fed through 'listing_hashes'
                     item_nameids[listing_hash] = {}
 
-                item_nameid = listing_details[listing_hash]["item_nameid"]
-                is_marketable = listing_details[listing_hash]["is_marketable"]
-
-                item_nameids[listing_hash]["item_nameid"] = item_nameid
-                item_nameids[listing_hash]["is_marketable"] = is_marketable
+                details = listing_details.get(listing_hash)
+                item_nameids[listing_hash]["item_nameid"] = (
+                    details.get("item_nameid") if details is not None else None
+                )
+                item_nameids[listing_hash]["is_marketable"] = (
+                    details.get("is_marketable") if details is not None else None
+                )
 
     except FileNotFoundError:
-        listing_details = update_all_listing_details(
-            listing_hashes=listing_hashes,
-            listing_details_output_file_name=listing_details_output_file_name,
-        )
+        listing_details = update_details(listing_hashes)
 
         item_nameids = {}
         for listing_hash in listing_hashes:
-            item_nameids[listing_hash] = {}
-
-            item_nameid = listing_details[listing_hash]["item_nameid"]
-            is_marketable = listing_details[listing_hash]["is_marketable"]
-
-            item_nameids[listing_hash]["item_nameid"] = item_nameid
-            item_nameids[listing_hash]["is_marketable"] = is_marketable
+            details = listing_details.get(listing_hash)
+            item_nameids[listing_hash] = {
+                "item_nameid": details.get("item_nameid")
+                if details is not None
+                else None,
+                "is_marketable": (
+                    details.get("is_marketable") if details is not None else None
+                ),
+            }
 
     return item_nameids
 
