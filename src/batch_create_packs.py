@@ -1,5 +1,7 @@
 # Create many booster packs (without being sure to sell them)
 
+import argparse
+
 from src.api_utils import CURRENCY_SYMBOL
 from src.creation_time_utils import get_formatted_time, get_time_struct_from_str
 from src.inventory_utils import create_booster_pack, update_and_save_next_creation_times
@@ -153,9 +155,37 @@ def main(
     return True
 
 
-if __name__ == "__main__":
-    main(
-        retrieve_listings_from_scratch=False,
-        is_a_simulation=False,
-        is_marketable=True,
+def build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Create selected booster packs; dry-run by default.",
     )
+    parser.add_argument(
+        "--create-booster-packs",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="opt in to real booster pack creation",
+    )
+    parser.add_argument(
+        "--retrieve-listings-from-scratch",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+    )
+    parser.add_argument(
+        "--is-marketable",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    return parser
+
+
+def cli(argv: list[str] | None = None) -> bool:
+    args = build_argument_parser().parse_args(argv)
+    return main(
+        retrieve_listings_from_scratch=args.retrieve_listings_from_scratch,
+        is_a_simulation=not args.create_booster_packs,
+        is_marketable=args.is_marketable,
+    )
+
+
+if __name__ == "__main__":
+    cli()
