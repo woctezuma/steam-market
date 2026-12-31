@@ -39,6 +39,7 @@ from src import (
     market_utils,
     parsing_utils,
     personal_info,
+    rate_limit_utils,
     sack_of_gems,
     tag_utils,
     transaction_fee,
@@ -1054,6 +1055,20 @@ class TestJsonUtilsMethods(unittest.TestCase):
         assert loaded == {"price": Decimal("0.1"), "count": 3}
 
     @staticmethod
+    def test_save_json_preserves_decimal_precision() -> None:
+        value = Decimal("0.123456789012345678901234567890")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "data.json")
+            json_utils.save_json({"value": value}, file_name)
+
+            raw_content = Path(file_name).read_text(encoding="utf-8")
+            loaded = json_utils.load_json(file_name)
+
+        assert str(value) in raw_content
+        assert loaded == {"value": value}
+
+    @staticmethod
     def test_save_json_without_prettify() -> None:
         data = {"price": Decimal("0.10")}
 
@@ -1071,9 +1086,13 @@ class TestJsonUtilsMethods(unittest.TestCase):
     def test_save_json_rejects_unserializable_values() -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             file_name = str(Path(tmp_dir) / "data.json")
+            Path(file_name).write_text("original", encoding="utf-8")
 
             with pytest.raises(TypeError, match="not JSON serializable"):
                 json_utils.save_json({"bad": {1, 2}}, file_name)
+
+            assert Path(file_name).read_text(encoding="utf-8") == "original"
+            assert list(Path(tmp_dir).iterdir()) == [Path(file_name)]
 
 
 class TestCreationTimeUtilsParsingMethods(unittest.TestCase):
@@ -1281,6 +1300,45 @@ class TestUtilsHelpersMethods(unittest.TestCase):
             utils.get_bullet_point_for_display(use_numbered_bullet_points=True)
             == "1.   "
         )
+
+
+class TestRateLimiterMethods(unittest.TestCase):
+    @staticmethod
+    def test_cooldown_happens_before_the_next_query() -> None:
+        events: list[object] = []
+        limiter = rate_limit_utils.RateLimiter(
+            {"max_num_queries": 2, "cooldown": 10},
+            on_cooldown=lambda: events.append("save"),
+        )
+
+        with mock.patch(
+            "src.rate_limit_utils.time.sleep",
+            side_effect=lambda seconds: events.append(("sleep", seconds)),
+        ):
+            for _ in range(3):
+                limiter.before_query()
+                events.append("query")
+
+        assert events == [
+            "query",
+            "query",
+            "save",
+            ("sleep", 10),
+            "query",
+        ]
+        assert limiter.query_count == 1
+
+    @staticmethod
+    def test_no_cooldown_is_needed_after_the_final_query() -> None:
+        limiter = rate_limit_utils.RateLimiter(
+            {"max_num_queries": 1, "cooldown": 10},
+        )
+
+        with mock.patch("src.rate_limit_utils.time.sleep") as sleep_mock:
+            limiter.before_query()
+
+        sleep_mock.assert_not_called()
+        assert limiter.query_count == 1
 
 
 class TestApiUtilsMethods(unittest.TestCase):
@@ -1824,15 +1882,18 @@ class TestMarketFoilUtilsDeepMethods(unittest.TestCase):
     def test_filter_out_listing_hashes_if_goo_details_are_already_known() -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             file_name = str(Path(tmp_dir) / "goo_details.json")
-            market_foil_utils.save_all_goo_details({"1": 100}, file_name)
+            market_foil_utils.save_all_goo_details(
+                {"1": 100, "2": None},
+                file_name,
+            )
 
             filtered = market_foil_utils.filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
-                ["1-A Booster Pack", "2-B Booster Pack"],
+                ["1-A Booster Pack", "2-B Booster Pack", "3-C Booster Pack"],
                 file_name,
                 verbose=False,
             )
 
-        assert filtered == ["2-B Booster Pack"]
+        assert filtered == ["2-B Booster Pack", "3-C Booster Pack"]
 
     @staticmethod
     def test_propagate_filter_to_representative_listing_hashes() -> None:
@@ -2104,6 +2165,44 @@ class TestMarketFoilUtilsDeepMethods(unittest.TestCase):
             )
 
         assert all_goo_details == {"1": 100}
+
+    @staticmethod
+    def test_download_missing_goo_details_retries_none_in_order() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            goo_file = str(Path(tmp_dir) / "goo_details.json")
+            market_foil_utils.save_all_goo_details({"1": None}, goo_file)
+
+            def download(app_id: str, **_kwargs: object) -> int:
+                return int(app_id) * 100
+
+            with (
+                mock.patch(
+                    "src.market_foil_utils.download_goo_value_for_app_id",
+                    side_effect=download,
+                ) as download_mock,
+                mock.patch(
+                    "src.market_foil_utils.get_rate_limits",
+                    return_value={"max_num_queries": 1, "cooldown": 0},
+                ),
+                mock.patch("src.rate_limit_utils.time.sleep") as sleep_mock,
+            ):
+                all_goo_details = market_foil_utils.download_missing_goo_details(
+                    {"2": ["2-B"], "1": ["1-A"]},
+                    ["1-A", "2-B"],
+                    all_listing_details={
+                        "1-A": {"item_type_no": 15},
+                        "2-B": {"item_type_no": 15},
+                    },
+                    goo_details_file_name_for_for_foil_cards=goo_file,
+                    verbose=False,
+                )
+
+        assert all_goo_details == {"1": 100, "2": 200}
+        assert [call.kwargs["app_id"] for call in download_mock.call_args_list] == [
+            "1",
+            "2",
+        ]
+        sleep_mock.assert_called_once_with(0)
 
     @staticmethod
     def test_find_app_ids_with_unknown_item_type_for_their_representatives() -> None:
@@ -3925,19 +4024,24 @@ class TestMarketListingDeepMethods(unittest.TestCase):
         with (
             mock.patch(
                 "src.market_listing.get_listing_details",
-                return_value=({"1-A": {"item_nameid": 1}}, 200),
+                side_effect=[
+                    ({"1-A": {"item_nameid": 1}}, 200),
+                    ({"2-B": {"item_nameid": 2}}, 200),
+                ],
             ),
             mock.patch(
                 "src.market_listing.get_rate_limits",
                 return_value={"max_num_queries": 1, "cooldown": 0},
             ),
+            mock.patch("src.rate_limit_utils.time.sleep") as sleep_mock,
         ):
             all_details = market_listing.get_listing_details_batch(
                 ["1-A", "2-B"],
                 save_to_disk=False,
             )
 
-        assert set(all_details) == {"1-A"}
+        assert set(all_details) == {"1-A", "2-B"}
+        sleep_mock.assert_called_once_with(0)
 
     @staticmethod
     def test_update_all_listing_details() -> None:
@@ -4058,6 +4162,34 @@ class TestMarketListingDeepMethods(unittest.TestCase):
             assert item_nameids == {
                 "1-A": {"item_nameid": 1, "is_marketable": True},
             }
+
+    @staticmethod
+    def test_get_item_nameid_batch_retries_none_values() -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_name = str(Path(tmp_dir) / "listing_details.json")
+            json_utils.save_json(
+                {"1-A": {"item_nameid": None, "is_marketable": None}},
+                file_name,
+            )
+
+            with mock.patch(
+                "src.market_listing.update_all_listing_details",
+                return_value={
+                    "1-A": {"item_nameid": 1, "is_marketable": True},
+                },
+            ) as update_mock:
+                item_nameids = market_listing.get_item_nameid_batch(
+                    ["1-A"],
+                    listing_details_output_file_name=file_name,
+                )
+
+        assert item_nameids == {
+            "1-A": {"item_nameid": 1, "is_marketable": True},
+        }
+        update_mock.assert_called_once_with(
+            listing_hashes=["1-A"],
+            listing_details_output_file_name=file_name,
+        )
 
     @staticmethod
     def test_update_marketability_status() -> None:
@@ -4311,6 +4443,50 @@ class TestMarketOrderDeepMethods(unittest.TestCase):
 
             assert Path(file_name).exists()
             assert "1-A Booster Pack" in market_order_dict
+
+    @staticmethod
+    def test_download_market_order_data_batch_cooldown_order() -> None:
+        badge_data = {str(i): {"listing_hash": f"{i}-A"} for i in range(1, 4)}
+        events: list[object] = []
+
+        def record_request(*_args: object, **_kwargs: object) -> tuple:
+            events.append("request")
+            return Decimal("0.2"), Decimal("0.3"), 1, 2, "etag"
+
+        with (
+            mock.patch("src.market_order.get_cookie_dict", return_value={}),
+            mock.patch(
+                "src.market_order.force_update_sessionid",
+                side_effect=lambda cookie: cookie,
+            ),
+            mock.patch(
+                "src.market_order.get_item_nameid_batch",
+                return_value={f"{i}-A": {"is_marketable": True} for i in range(1, 4)},
+            ),
+            mock.patch(
+                "src.market_order.download_market_order_data",
+                side_effect=record_request,
+            ),
+            mock.patch(
+                "src.market_order.get_rate_limits",
+                return_value={"max_num_queries": 2, "cooldown": 0},
+            ),
+            mock.patch(
+                "src.rate_limit_utils.time.sleep",
+                side_effect=lambda seconds: events.append(("sleep", seconds)),
+            ),
+        ):
+            market_order.download_market_order_data_batch(
+                badge_data,
+                save_to_disk=False,
+            )
+
+        assert events == [
+            "request",
+            "request",
+            ("sleep", 0),
+            "request",
+        ]
 
     @staticmethod
     def test_load_market_order_data() -> None:

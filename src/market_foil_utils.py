@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from src.api_utils import CURRENCY_SYMBOL
+from src.api_utils import CURRENCY_SYMBOL, get_rate_limits
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_gamble_utils import update_all_listings_for_foil_cards
@@ -11,6 +11,7 @@ from src.market_listing import (
 )
 from src.market_search import load_all_listings
 from src.personal_info import get_cookie_dict
+from src.rate_limit_utils import RateLimiter
 from src.sack_of_gems import get_num_gems_per_sack_of_gems, load_sack_of_gems_price
 from src.utils import (
     TIMEOUT_IN_SECONDS,
@@ -32,7 +33,7 @@ def get_item_type_no_for_trading_cards(
     listing_details_output_file_name: str | None = None,
     *,
     verbose: bool = True,
-) -> int:
+) -> int | None:
     # Caveat: the item type is not always equal to 2. Check appID 232770 (POSTAL) for example!
     # Reference: https://gaming.stackexchange.com/a/351941
     #
@@ -118,7 +119,7 @@ def get_steam_goo_value_parameters(
     *,
     is_foil: bool = True,
     verbose: bool = True,
-) -> dict[str, str | int]:
+) -> dict[str, str | int | None]:
     if item_type is None:
         item_type = get_item_type_no_for_trading_cards(
             listing_hash=listing_hash,
@@ -127,7 +128,7 @@ def get_steam_goo_value_parameters(
 
     border_color = get_border_color_no_for_trading_cards(is_foil=is_foil)
 
-    params: dict[str, str | int] = {
+    params: dict[str, str | int | None] = {
         "appid": app_id,
         "item_type": item_type,
         "border_color": border_color,
@@ -361,9 +362,11 @@ def filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
         verbose=verbose,
     )
 
-    app_ids_with_previously_downloaded_goo_details = list(
-        previously_downloaded_all_goo_details.keys(),
-    )
+    app_ids_with_previously_downloaded_goo_details = {
+        app_id
+        for app_id, goo_value in previously_downloaded_all_goo_details.items()
+        if goo_value is not None
+    }
 
     return [
         listing_hash
@@ -759,9 +762,9 @@ def download_missing_goo_details(
     )
 
     all_app_ids = set(groups_by_app_id)
-    app_ids_with_unknown_goo_details = all_app_ids.difference(
-        all_goo_details,
-    )
+    app_ids_with_unknown_goo_details = {
+        app_id for app_id in all_app_ids if all_goo_details.get(app_id) is None
+    }
 
     eligible_enforced_app_ids_to_process = all_app_ids.intersection(
         enforced_app_ids_to_process,
@@ -771,9 +774,23 @@ def download_missing_goo_details(
         eligible_enforced_app_ids_to_process,
     )
 
+    cookie = get_cookie_dict()
+    rate_limits = get_rate_limits(
+        "market_listing",
+        has_secured_cookie=bool(cookie),
+    )
+
+    def save_temporary_data() -> None:
+        save_all_goo_details(
+            all_goo_details,
+            goo_details_file_name_for_for_foil_cards,
+        )
+
+    rate_limiter = RateLimiter(rate_limits, on_cooldown=save_temporary_data)
     query_count = 0
 
-    for app_id in app_ids_to_process:
+    for app_id in sorted(app_ids_to_process, key=int):
+        rate_limiter.before_query()
         goo_value = download_goo_value_for_app_id(
             app_id=app_id,
             groups_by_app_id=groups_by_app_id,

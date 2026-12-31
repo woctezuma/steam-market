@@ -1,6 +1,5 @@
 # Objective: retrieve i) the item name id of a listing, and ii) whether a *crafted* item would really be marketable.
 import ast
-import time
 from http import HTTPStatus
 
 from bs4 import BeautifulSoup
@@ -11,6 +10,7 @@ from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_search import load_all_listings
 from src.personal_info import get_cookie_dict
+from src.rate_limit_utils import RateLimiter
 from src.utils import (
     LISTING_TIMEOUT_IN_SECONDS,
     find_first_string_containing,
@@ -382,35 +382,27 @@ def get_listing_details_batch(
 
     num_listings = len(listing_hashes)
 
-    query_count = 0
+    def save_temporary_data() -> None:
+        if save_to_disk:
+            save_json(all_listing_details, listing_details_output_file_name)
+
+    rate_limiter = RateLimiter(rate_limits, on_cooldown=save_temporary_data)
 
     for count, listing_hash in enumerate(listing_hashes):
         if (count + 1) % 100 == 0:
             print(f"[{count + 1}/{num_listings}]")
 
+        rate_limiter.before_query()
         listing_details, status_code = get_listing_details(
             listing_hash=listing_hash,
             cookie=cookie,
         )
 
-        query_count += 1
-
         if status_code != HTTPStatus.OK:
             print(
-                f"Wrong status code ({status_code}) for {listing_hash} after {query_count} queries.",
+                f"Wrong status code ({status_code}) for {listing_hash} after {rate_limiter.query_count} queries.",
             )
             break
-
-        if query_count >= rate_limits["max_num_queries"]:
-            if save_to_disk:
-                save_json(all_listing_details, listing_details_output_file_name)
-
-            cooldown_duration = rate_limits["cooldown"]
-            print(
-                f"Number of queries {query_count} reached. Cooldown: {cooldown_duration} seconds",
-            )
-            time.sleep(cooldown_duration)
-            query_count = 0
 
         all_listing_details.update(listing_details)
 
@@ -468,7 +460,7 @@ def fix_app_name_for_url_query(app_name: str) -> str:
 def get_item_nameid(
     listing_hash: str,
     listing_details_output_file_name: str | None = None,
-) -> str:
+) -> int | None:
     if listing_details_output_file_name is None:
         listing_details_output_file_name = get_listing_details_output_file_name()
 
@@ -510,11 +502,13 @@ def get_item_nameid_batch(
 
                 item_nameids[listing_hash]["item_nameid"] = item_nameid
                 item_nameids[listing_hash]["is_marketable"] = is_marketable
+                if item_nameid is None or is_marketable is None:
+                    listing_hashes_to_process.append(listing_hash)
             except KeyError:
                 listing_hashes_to_process.append(listing_hash)
 
         listing_hashes_to_process += listing_hashes_to_forcefully_process
-        listing_hashes_to_process = list(set(listing_hashes_to_process))
+        listing_hashes_to_process = list(dict.fromkeys(listing_hashes_to_process))
 
         if listing_hashes_to_process:
             listing_details = update_all_listing_details(

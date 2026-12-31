@@ -1,7 +1,6 @@
 # Objective: retrieve the ask and bid for Booster Packs.
 
 import json
-import time
 from contextlib import suppress
 from datetime import timedelta
 from decimal import Decimal
@@ -25,6 +24,7 @@ from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_listing import get_item_nameid_batch
 from src.personal_info import get_cookie_dict
+from src.rate_limit_utils import RateLimiter
 from src.utils import TIMEOUT_IN_SECONDS, get_market_order_file_name
 
 type MarketOrderData = dict[str, Any]
@@ -254,7 +254,11 @@ def download_market_order_data_batch(
     if market_order_dict is None:
         market_order_dict = {}
 
-    query_count = 0
+    def save_temporary_data() -> None:
+        if save_to_disk:
+            save_json(market_order_dict, market_order_output_file_name)
+
+    rate_limiter = RateLimiter(rate_limits, on_cooldown=save_temporary_data)
 
     current_time = get_current_time()
     update_timestamp = to_timestamp(current_time)
@@ -286,6 +290,7 @@ def download_market_order_data_batch(
                     )
                 continue
 
+        rate_limiter.before_query()
         bid_price, ask_price, bid_volume, ask_volume, etag = download_market_order_data(
             listing_hash,
             previous_market_order_data=market_order_dict.get(listing_hash),
@@ -302,19 +307,6 @@ def download_market_order_data_batch(
             "is_marketable"
         ]
         market_order_dict[listing_hash][UPDATE_COOLDOWN_FIELD] = update_timestamp
-
-        if query_count >= rate_limits["max_num_queries"]:
-            if save_to_disk:
-                save_json(market_order_dict, market_order_output_file_name)
-
-            cooldown_duration = rate_limits["cooldown"]
-            print(
-                f"Number of queries {query_count} reached. Cooldown: {cooldown_duration} seconds",
-            )
-            time.sleep(cooldown_duration)
-            query_count = 0
-
-        query_count += 1
 
     if save_to_disk:
         save_json(market_order_dict, market_order_output_file_name)
