@@ -6,6 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
+import requests
 import responses
 
 from src import (
@@ -664,6 +665,69 @@ def test_query_goo_value_with_retries_fail_closed_without_retrying_invalid_resul
         ) == (None, 404, 1)
 
     assert limiter.query_count == 1
+
+
+def test_query_goo_value_with_retries_recovers_from_request_exception() -> None:
+    limiter = RateLimiter({"max_num_queries": 100, "cooldown": 0})
+    sleep_mock = mock.Mock()
+    with responses.RequestsMock(assert_all_requests_are_fired=True) as local_mock:
+        local_mock.add(
+            responses.GET,
+            market_foil_utils.get_steam_goo_value_url(),
+            body=requests.RequestException("temporary"),
+        )
+        local_mock.add(
+            responses.GET,
+            market_foil_utils.get_steam_goo_value_url(),
+            json={"success": 1, "goo_value": "100"},
+            status=200,
+        )
+        with mock.patch("src.market_foil_utils.get_cookie_dict", return_value={}):
+            result = market_foil_utils.query_goo_value_with_retries(
+                "1",
+                15,
+                border_color=1,
+                rate_limiter=limiter,
+                max_retries=1,
+                retry_backoff_seconds=0.5,
+                sleep=sleep_mock,
+                verbose=False,
+            )
+        call_count = len(local_mock.calls)
+
+    assert result == (100, 200, 2)
+    assert call_count == 2
+    sleep_mock.assert_called_once_with(0.5)
+    assert limiter.query_count == 2
+
+
+def test_query_goo_value_with_retries_exhausts_request_exceptions() -> None:
+    limiter = RateLimiter({"max_num_queries": 100, "cooldown": 0})
+    sleep_mock = mock.Mock()
+    with responses.RequestsMock(assert_all_requests_are_fired=True) as local_mock:
+        for message in ("first", "second"):
+            local_mock.add(
+                responses.GET,
+                market_foil_utils.get_steam_goo_value_url(),
+                body=requests.RequestException(message),
+            )
+        with mock.patch("src.market_foil_utils.get_cookie_dict", return_value={}):
+            result = market_foil_utils.query_goo_value_with_retries(
+                "1",
+                15,
+                border_color=1,
+                rate_limiter=limiter,
+                max_retries=1,
+                retry_backoff_seconds=0.5,
+                sleep=sleep_mock,
+                verbose=False,
+            )
+        call_count = len(local_mock.calls)
+
+    assert result == (None, None, 2)
+    assert call_count == 2
+    sleep_mock.assert_called_once_with(0.5)
+    assert limiter.query_count == 2
 
 
 def test_download_missing_goo_details_skips_invalid_metadata() -> None:

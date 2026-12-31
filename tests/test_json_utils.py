@@ -63,3 +63,16 @@ class TestJsonUtilsMethods(unittest.TestCase):
 
             assert Path(file_name).read_text(encoding="utf-8") == "original"
             assert list(Path(tmp_dir).iterdir()) == [Path(file_name)]
+
+    @staticmethod
+    def test_save_json_rejects_non_finite_decimals() -> None:
+        for value in (Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")):
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                file_name = str(Path(tmp_dir) / "data.json")
+                Path(file_name).write_text("original", encoding="utf-8")
+
+                with pytest.raises(ValueError, match="Non-finite Decimal"):
+                    json_utils.save_json({"value": value}, file_name)
+
+                assert Path(file_name).read_text(encoding="utf-8") == "original"
+                assert list(Path(tmp_dir).iterdir()) == [Path(file_name)]
