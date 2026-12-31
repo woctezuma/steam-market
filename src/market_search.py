@@ -3,7 +3,6 @@
 
 import json
 import re
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
@@ -16,6 +15,7 @@ from src.exceptions import MaxConsecutiveFailuresError, UnexpectedResponseError
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.personal_info import get_cookie_dict
+from src.rate_limit_utils import RateLimiter
 from src.tag_utils import get_tag_drop_rate_str
 from src.utils import (
     SEARCH_TIMEOUT_IN_SECONDS,
@@ -337,7 +337,12 @@ def get_all_listings(
 
     num_listings = None
 
-    query_count = 0
+    def save_temporary_data() -> None:
+        if listing_output_file_name:
+            print(f"Saving temporary data to {listing_output_file_name}.")
+            save_json(all_listings, listing_output_file_name)
+
+    rate_limiter = RateLimiter(rate_limits, on_cooldown=save_temporary_data)
     consecutive_failures = 0
     delta_index = 100
 
@@ -348,18 +353,6 @@ def get_all_listings(
     while (num_listings is None) or (start_index < num_listings):
         if num_listings is not None:
             print(f"[{start_index}/{num_listings}]")
-
-        if query_count >= rate_limits["max_num_queries"]:
-            if listing_output_file_name:
-                print(f"Saving temporary data to {listing_output_file_name}.")
-                save_json(all_listings, listing_output_file_name)
-
-            cooldown_duration = rate_limits["cooldown"]
-            print(
-                f"Number of queries {query_count} reached. Cooldown: {cooldown_duration} seconds",
-            )
-            time.sleep(cooldown_duration)
-            query_count = 0
 
         result: dict[str, Any] | None = None
         status_code: int | None = None
@@ -374,6 +367,7 @@ def get_all_listings(
                 rarity=rarity,
             )
 
+            rate_limiter.before_query()
             result, cookie, status_code = fetch_search_route(
                 url,
                 req_data,
@@ -395,6 +389,7 @@ def get_all_listings(
                 rarity=rarity,
             )
 
+            rate_limiter.before_query()
             result, cookie, status_code = fetch_search_route(
                 get_steam_market_actions_url(),
                 action_req_data,
@@ -413,6 +408,7 @@ def get_all_listings(
                 rarity=rarity,
             )
 
+            rate_limiter.before_query()
             result, cookie, status_code = fetch_search_route(
                 get_steam_market_search_page_url(),
                 req_data,
@@ -420,14 +416,12 @@ def get_all_listings(
                 parse_response=parse_ssr_response,
             )
 
-        query_count += 1
-
         if result is None:
             # Retry the same page: advancing start_index here would skip listings.
             consecutive_failures += 1
             print(
                 f"Request failed (status code {status_code}) for start_index = {start_index} "
-                f"after {query_count} queries (consecutive failures: {consecutive_failures}).",
+                f"after {rate_limiter.query_count} queries (consecutive failures: {consecutive_failures}).",
             )
 
             if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
