@@ -1,11 +1,16 @@
 # Objective: retrieve i) the item name id of a listing, and ii) whether a *crafted* item would really be marketable.
-import ast
 from http import HTTPStatus
 
 from bs4 import BeautifulSoup
 
 from src.api_utils import STEAM_CURRENCY_CODE, get_rate_limits
-from src.exceptions import UnexpectedResponseError
+from src.goo_utils import (
+    get_goo_value_metadata_from_listing_details,
+    parse_goo_value_action,
+    parse_goo_value_metadata_from_html,
+    parse_goo_value_metadata_from_script,
+    parse_goo_value_metadata_from_ssr,
+)
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
 from src.market_search import load_all_listings
@@ -14,7 +19,6 @@ from src.personal_info import get_cookie_dict
 from src.rate_limit_utils import RateLimiter
 from src.utils import (
     LISTING_TIMEOUT_IN_SECONDS,
-    find_first_string_containing,
     find_first_value_for_key,
     get_listing_details_output_file_name,
     parse_ssr_query_data,
@@ -63,149 +67,9 @@ def get_listing_parameters() -> dict[str, str]:
     return {"currency": STEAM_CURRENCY_CODE}
 
 
-def figure_out_relevant_id(
-    asset_dict: dict[str, dict],
-    asset_ids: list[str],
-    owner_action_name_of_interest: str,
-) -> str | None:
-    actions = set()
-    last_relevant_asset_id = None
-
-    for i in asset_ids:
-        for e in asset_dict[i]["owner_actions"]:
-            if e["name"] == owner_action_name_of_interest:
-                actions.add(e["link"])
-                last_relevant_asset_id = i
-
-    has_different_actions = bool(len(set(actions)) > 1)
-    if has_different_actions:
-        error_message = "Conflicting owner actions for the same asset."
-        raise UnexpectedResponseError(error_message)
-
-    return last_relevant_asset_id
-
-
 def parse_item_type_no_from_script(last_script: str) -> int | None:
-    # Reference: https://gaming.stackexchange.com/a/351941
-
-    start_str = "var g_rgAssets ="
-    end_str = "var g_rgListingInfo ="
-
-    asset_ending = ";"
-    link_argument_separator = ","
-
-    owner_action_name_of_interest = "Turn into Gems..."
-    token_no_of_interest = 3
-
-    try:
-        start_index = last_script.index(start_str)
-    except ValueError:
-        start_index = None
-
-    try:
-        end_index = last_script.index(end_str)
-    except ValueError:
-        end_index = None
-
-    if start_index is not None and end_index is not None:
-        assets_raw = last_script[start_index + len(start_str) : end_index]
-        assets_stripped = assets_raw.strip().strip(asset_ending)
-
-        try:
-            assets = ast.literal_eval(assets_stripped)
-        except SyntaxError:
-            assets = None
-
-        if assets is None:
-            item_type_no = None
-        else:
-            app_ids = list(assets.keys())
-            app_id = app_ids[0]
-
-            context_ids = list(assets[app_id].keys())
-            context_id = context_ids[0]
-
-            ids = list(assets[app_id][context_id].keys())
-            asset_id = ids[0]
-
-            # There should only be one appID and one contextID.
-            if len(app_ids) > 1 or len(context_ids) > 1:
-                error_message = (
-                    f"Expected a single appID and contextID, got {len(app_ids)} appIDs "
-                    f"and {len(context_ids)} contextIDs."
-                )
-                raise UnexpectedResponseError(error_message)
-
-            # There should only be one assetID. However, we can try to run the rest of the code even if there are several.
-            if len(ids) > 1:
-                asset_dict = assets[app_id][context_id]
-                asset_id = figure_out_relevant_id(
-                    asset_dict,
-                    ids,
-                    owner_action_name_of_interest,
-                )
-
-            owner_actions = assets[app_id][context_id][asset_id]["owner_actions"]
-
-            # The owner actions should be like:
-            #     "owner_actions": [
-            #         {
-            #             "link": "https://steamcommunity.com/my/gamecards/1017900/?border=1",
-            #             "name": "View badge progress"
-            #         },
-            #         {
-            #             "link": "javascript:GetGooValue( '%contextid%', '%assetid%', 1017900, 3, 1 )",
-            #             "name": "Turn into Gems..."
-            #         }
-            #     ]
-
-            actions_of_interest = [
-                owner_action
-                for owner_action in owner_actions
-                if owner_action["name"] == owner_action_name_of_interest
-            ]
-
-            links = [owner_action["link"] for owner_action in actions_of_interest]
-
-            javascript_links = [
-                link for link in links if link.startswith("javascript:")
-            ]
-
-            # There should only be one javascript link.
-            if len(javascript_links) > 1:
-                error_message = (
-                    f"Expected a single javascript link, got {len(javascript_links)}."
-                )
-                raise UnexpectedResponseError(error_message)
-
-            try:
-                link_of_interest = javascript_links[0]
-            except IndexError:
-                link_of_interest = ""
-
-            # The link of interest should be like:
-            #   "javascript:GetGooValue( '%contextid%', '%assetid%', 1017900, 3, 1 )"
-            # where:
-            #   - '%contextid%' is a variable containing the context id,
-            #   - '%assetid%' is a variable containing the asset id,
-            #   - 1017900 is the app id,
-            #   - 3 is the item type,
-            #   - 1 is the border color.
-            tokens = link_of_interest.split(link_argument_separator)
-
-            try:
-                item_type_no_as_str = tokens[token_no_of_interest]
-            except IndexError:
-                item_type_no_as_str = None
-
-            try:
-                item_type_no = int(item_type_no_as_str)
-            except TypeError:
-                item_type_no = None
-    else:
-        item_type_no = None
-
-    return item_type_no
+    metadata = parse_goo_value_metadata_from_script(last_script)
+    return metadata["item_type"] if metadata is not None else None
 
 
 def parse_marketability_from_script(last_script: str) -> bool | None:
@@ -240,15 +104,8 @@ def parse_item_name_id_from_script(last_script: str) -> int | None:
 
 
 def parse_item_type_from_goo_link(goo_link: str) -> int | None:
-    # The link of interest looks like:
-    #   "javascript:GetGooValue( '%contextid%', '%assetid%', 1017900, 3, 1 )"
-    # where the 4th token (index 3) is the item type.
-    tokens = goo_link.split(",")
-
-    try:
-        return int(tokens[3])
-    except (IndexError, ValueError):
-        return None
+    metadata = parse_goo_value_action(goo_link)
+    return metadata["item_type"] if metadata is not None else None
 
 
 def parse_item_name_id_from_ssr(
@@ -276,37 +133,28 @@ def parse_item_name_id_from_ssr(
     except (TypeError, ValueError):
         is_marketable = None
 
-    goo_link = find_first_string_containing(query_data, "GetGooValue(")
-    item_type_no = (
-        parse_item_type_from_goo_link(goo_link) if goo_link is not None else None
-    )
+    metadata = parse_goo_value_metadata_from_ssr(html_doc)
+    item_type_no = metadata["item_type"] if metadata is not None else None
 
     return item_nameid, is_marketable, item_type_no
 
 
 def parse_item_name_id(html_doc: str) -> tuple[int | None, bool | None, int | None]:
     soup = BeautifulSoup(html_doc, "html.parser")
-
     scripts = soup.find_all("script")
     last_script = str(scripts[-1]) if scripts else ""
 
     item_nameid = parse_item_name_id_from_script(last_script)
-
     is_marketable = parse_marketability_from_script(last_script)
 
-    item_type_no = parse_item_type_no_from_script(last_script)
-
-    # Prefer values embedded in the SSR query cache, fall back to the legacy script anchors.
-    ssr_item_nameid, ssr_is_marketable, ssr_item_type_no = parse_item_name_id_from_ssr(
-        html_doc,
-    )
-
+    ssr_item_nameid, ssr_is_marketable, _ = parse_item_name_id_from_ssr(html_doc)
     if ssr_item_nameid is not None:
         item_nameid = ssr_item_nameid
     if ssr_is_marketable is not None:
         is_marketable = ssr_is_marketable
-    if ssr_item_type_no is not None:
-        item_type_no = ssr_item_type_no
+
+    metadata = parse_goo_value_metadata_from_html(html_doc)
+    item_type_no = metadata["item_type"] if metadata is not None else None
 
     return item_nameid, is_marketable, item_type_no
 
@@ -340,6 +188,7 @@ def get_listing_details(
         html_doc = resp_data.text
 
         item_nameid, is_marketable, item_type_no = parse_item_name_id(html_doc)
+        goo_metadata = parse_goo_value_metadata_from_html(html_doc)
 
         if item_nameid is None:
             print(f"Item name ID not found for {listing_hash}")
@@ -355,6 +204,14 @@ def get_listing_details(
             "is_marketable": is_marketable,
             "item_type_no": item_type_no,
         }
+        if goo_metadata is not None:
+            listing_details[listing_hash].update(
+                {
+                    "item_type_no": goo_metadata["item_type"],
+                    "goo_app_id": goo_metadata["app_id"],
+                    "border_color_no": goo_metadata["border_color"],
+                },
+            )
 
     status_code = resp_data.status_code
     return listing_details, status_code
@@ -483,6 +340,8 @@ def get_item_nameid_batch(
     listing_hashes: list[str] | dict[str, dict],
     listing_details_output_file_name: str | None = None,
     listing_hashes_to_forcefully_process: list[str] | None = None,
+    *,
+    require_goo_metadata: bool = False,
 ) -> dict[str, ItemNameId]:
     if listing_hashes_to_forcefully_process is None:
         listing_hashes_to_forcefully_process = []
@@ -504,6 +363,15 @@ def get_item_nameid_batch(
                 item_nameids[listing_hash]["item_nameid"] = item_nameid
                 item_nameids[listing_hash]["is_marketable"] = is_marketable
                 if item_nameid is None or is_marketable is None:
+                    listing_hashes_to_process.append(listing_hash)
+                if (
+                    require_goo_metadata
+                    and get_goo_value_metadata_from_listing_details(
+                        listing_hash,
+                        listing_details[listing_hash],
+                    )
+                    is None
+                ):
                     listing_hashes_to_process.append(listing_hash)
             except KeyError:
                 listing_hashes_to_process.append(listing_hash)

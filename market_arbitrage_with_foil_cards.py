@@ -115,22 +115,11 @@ def apply_workflow_for_foil_cards(
         )
     )
 
-    # Filter out listings associated with an appID for which we already know the goo details.
-
-    filtered_representative_listing_hashes_with_missing_goo_details = filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
-        filtered_representative_listing_hashes,
-        goo_details_file_name_for_for_foil_cards=goo_details_file_name_for_for_foil_cards,
-        verbose=verbose,
-    )
-
-    # Pre-retrieval of item name ids (and item types at the same time)
-
     get_item_nameid_batch(
-        filtered_representative_listing_hashes_with_missing_goo_details,
+        eligible_listing_hashes,
         listing_details_output_file_name=listing_details_output_file_name,
+        require_goo_metadata=True,
     )
-
-    # Load the price of a sack of 1000 gems
 
     if enforced_sack_of_gems_price is None:
         sack_of_gems_price_in_euros = load_sack_of_gems_price(
@@ -140,35 +129,42 @@ def apply_workflow_for_foil_cards(
     else:
         sack_of_gems_price_in_euros = enforced_sack_of_gems_price
 
-    # Fetch goo values
-
     all_listing_details = load_all_listing_details(
         listing_details_output_file_name=listing_details_output_file_name,
     )
-
+    filtered_goo_listing_hashes = filter_out_listing_hashes_if_goo_details_are_already_known_for_app_id(
+        eligible_listing_hashes,
+        goo_details_file_name_for_for_foil_cards=goo_details_file_name_for_for_foil_cards,
+        all_listing_details=all_listing_details,
+        verbose=verbose,
+    )
     all_goo_details = download_missing_goo_details(
         groups_by_app_id=groups_by_app_id,
-        listing_candidates=filtered_representative_listing_hashes_with_missing_goo_details,
+        listing_candidates=filtered_goo_listing_hashes,
         all_listing_details=all_listing_details,
         listing_details_output_file_name=listing_details_output_file_name,
         goo_details_file_name_for_for_foil_cards=goo_details_file_name_for_for_foil_cards,
         verbose=verbose,
     )
 
-    # List unknown item types
-
-    try_again_to_find_item_type = False
-
     app_ids_with_unreliable_goo_details = (
         find_app_ids_with_unknown_item_type_for_their_representatives(
             groups_by_app_id=groups_by_app_id,
-            listing_candidates=filtered_representative_listing_hashes,
+            listing_candidates=eligible_listing_hashes,
             all_listing_details=all_listing_details,
             listing_details_output_file_name=listing_details_output_file_name,
             verbose=verbose,
         )
     )
+    app_ids_with_unknown_goo_value = find_listing_hashes_with_unknown_goo_value(
+        listing_candidates=eligible_listing_hashes,
+        app_ids_with_unreliable_goo_details=app_ids_with_unreliable_goo_details,
+        all_goo_details=all_goo_details,
+        all_listing_details=all_listing_details,
+        verbose=verbose,
+    )
 
+    try_again_to_find_item_type = False
     if try_again_to_find_item_type:
         try_again_to_download_item_type(
             app_ids_with_unreliable_goo_details,
@@ -176,17 +172,7 @@ def apply_workflow_for_foil_cards(
             listing_details_output_file_name,
         )
 
-    # List unknown goo values
-
     try_again_to_find_goo_value = False
-
-    app_ids_with_unknown_goo_value = find_listing_hashes_with_unknown_goo_value(
-        listing_candidates=filtered_representative_listing_hashes,
-        app_ids_with_unreliable_goo_details=app_ids_with_unreliable_goo_details,
-        all_goo_details=all_goo_details,
-        verbose=verbose,
-    )
-
     if try_again_to_find_goo_value:
         try_again_to_download_goo_value(
             app_ids_with_unknown_goo_value,
@@ -221,6 +207,7 @@ def apply_workflow_for_foil_cards(
         all_listings=all_listings,
         listing_output_file_name=listing_output_file_name,
         sack_of_gems_price_in_euros=sack_of_gems_price_in_euros,
+        all_listing_details=all_listing_details,
         retrieve_gem_price_from_scratch=retrieve_gem_price_from_scratch,
         verbose=verbose,
     )

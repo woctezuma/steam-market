@@ -5,15 +5,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import pytest
 import responses
 
 from src import (
     json_utils,
     market_listing,
-)
-from src.exceptions import (
-    UnexpectedResponseError,
 )
 from tests.helpers import (
     MOCK_LISTING_HTML,
@@ -107,8 +103,7 @@ class TestMarketListingDeepMethods(unittest.TestCase):
         }
         script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
 
-        with pytest.raises(UnexpectedResponseError, match="single appID"):
-            market_listing.parse_item_type_no_from_script(script)
+        assert market_listing.parse_item_type_no_from_script(script) is None
 
     @staticmethod
     def test_parse_item_type_no_from_script_multiple_asset_ids() -> None:
@@ -132,8 +127,7 @@ class TestMarketListingDeepMethods(unittest.TestCase):
         }
         script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
 
-        with pytest.raises(UnexpectedResponseError, match="Conflicting owner actions"):
-            market_listing.parse_item_type_no_from_script(script)
+        assert market_listing.parse_item_type_no_from_script(script) is None
 
         assets["753"]["6"]["124"]["owner_actions"][0]["link"] = link_123
         script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
@@ -162,8 +156,7 @@ class TestMarketListingDeepMethods(unittest.TestCase):
         }
         script = f"var g_rgAssets = {assets} ; var g_rgListingInfo = {{}}"
 
-        with pytest.raises(UnexpectedResponseError, match="single javascript link"):
-            market_listing.parse_item_type_no_from_script(script)
+        assert market_listing.parse_item_type_no_from_script(script) is None
 
     @staticmethod
     def test_parse_item_type_no_from_script_without_javascript_link() -> None:

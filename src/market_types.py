@@ -27,8 +27,16 @@ class ItemNameId(TypedDict, total=False):
     is_marketable: bool | None
 
 
+class GooValueMetadata(TypedDict):
+    app_id: str
+    item_type: int
+    border_color: int
+
+
 class ListingDetails(ItemNameId, total=False):
     item_type_no: int | None
+    goo_app_id: str | None
+    border_color_no: int | None
     bid: Decimal
     ask: Decimal
     bid_volume: int
