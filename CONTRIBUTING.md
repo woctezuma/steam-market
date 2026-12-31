@@ -1,0 +1,64 @@
+# Contributing
+
+## Setup
+
+Python 3.12 or newer is required. Create and activate a virtual environment, then install the project and its development dependencies:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+```
+
+All dependency pins live in `pyproject.toml`. The files `requirements.txt` and `requirements-dev.txt` are compatibility entry points for the same installation.
+
+## Checks
+
+Run the complete local check set before submitting a change:
+
+```bash
+ruff check .
+ruff format --check .
+mypy src market_*.py
+pytest
+pre-commit run --all-files
+pre-commit run mypy --all-files --hook-stage manual
+```
+
+The manual mypy hook uses the activated development environment and the same production targets as CI.
+
+Run the coverage checks with:
+
+```bash
+pytest --cov=./ --cov-report=xml
+coverage report --include='src/*.py' --fail-under=95
+coverage report --include='market_arbitrage.py,market_arbitrage_with_foil_cards.py,market_buzz_detector.py,market_gamble_detector.py' --fail-under=90
+```
+
+CI also builds a wheel, installs it, and imports the CLI modules from outside the source tree.
+
+## Tests
+
+Tests use mocked HTTP endpoints and small synthetic fixtures generated in a temporary directory. They do not read or modify the tracked market snapshots under `data/`, and they do not contact Steam.
+
+Test modules are split by source area under `tests/`. Shared response payloads and environment setup live in `tests/helpers.py`. Local HTTP mocks assert that every registered request is executed; rate-limit tests also assert request and cooldown ordering.
+
+Run a focused module while developing:
+
+```bash
+pytest tests/test_market_order.py
+```
+
+## Data and credentials
+
+Market snapshots under `data/` remain tracked. Review them for user-specific information before committing any intentional update. `personal_info.json` and `data/inventory_*.json` are ignored and must never be committed. Restrict credential-file permissions on POSIX systems with `chmod 600 personal_info.json`.
+
+## Transaction safety
+
+Transaction-capable entry points are dry-run by default. Real booster pack creation and market sales require an explicit flag:
+
+- `market_arbitrage.py --automatically-create-then-sell-booster-packs`
+- `python -m src.batch_create_packs --create-booster-packs`
+- `python -m src.inventory_utils --create-then-sell-booster-pack`
+
+These flags can spend money and list items for sale. Review the selected listings, prices, credentials, and confirmation requirements before using them.
