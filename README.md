@@ -158,6 +158,8 @@ python -m src.batch_create_packs --create-booster-packs
 python -m src.inventory_utils --create-then-sell-booster-pack
 ```
 
+Sales fail closed when an asset ID is missing or ambiguous. Create-then-sell requires valid before/after inventories and exactly one new eligible asset ID; explicit IDs are validated against eligible candidates, and assets sold or awaiting confirmation are excluded from later sales in the same batch.
+
 **Caveat**: make sure to manually check the goo value of cards with a tool such as [this bookmarklet](https://gaming.stackexchange.com/a/351941).
 Indeed, if an arbitrage with foil cards looks too good to be true, it is likely that the goo value was bugged,
 because of a wrong item type.

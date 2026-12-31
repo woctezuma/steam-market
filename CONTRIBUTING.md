@@ -62,3 +62,5 @@ Transaction-capable entry points are dry-run by default. Real booster pack creat
 - `python -m src.inventory_utils --create-then-sell-booster-pack`
 
 These flags can spend money and list items for sale. Review the selected listings, prices, credentials, and confirmation requirements before using them.
+
+Asset selection is fail-closed: zero or multiple eligible candidates skip the sale. Create-then-sell also requires valid before/after inventories and a unique new asset ID; explicit IDs are revalidated, and sold or confirmation-pending IDs are excluded from subsequent batch iterations.

@@ -3,6 +3,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -17,6 +18,36 @@ from src.exceptions import (
 from tests.helpers import (
     MOCK_STEAM_INVENTORY,
 )
+
+
+def make_inventory(
+    listing_hash: str,
+    asset_ids: list[str],
+    *,
+    marketable: int = 1,
+) -> dict[str, Any]:
+    return {
+        "rgDescriptions": {
+            "description": {
+                "market_hash_name": listing_hash,
+                "appid": "1",
+                "classid": "class",
+                "instanceid": "instance",
+                "type": "Booster Pack",
+                "marketable": marketable,
+            },
+        },
+        "rgInventory": {
+            asset_id: {
+                "id": asset_id,
+                "classid": "class",
+                "instanceid": "instance",
+                "amount": "1",
+                "pos": index,
+            }
+            for index, asset_id in enumerate(asset_ids, start=1)
+        },
+    }
 
 
 class TestInventoryUtilsMethods(unittest.TestCase):
@@ -147,6 +178,27 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
                 )
                 is None
             )
+
+    @staticmethod
+    def test_download_steam_inventory_rejects_invalid_responses() -> None:
+        for response_kwargs in ({"json": []}, {"body": "not-json"}):
+            with responses.RequestsMock(
+                assert_all_requests_are_fired=True,
+            ) as local_mock:
+                local_mock.add(
+                    responses.GET,
+                    inventory_utils.get_steam_inventory_url(profile_id="123"),
+                    status=200,
+                    **response_kwargs,
+                )
+
+                assert (
+                    inventory_utils.download_steam_inventory(
+                        profile_id="123",
+                        save_to_disk=False,
+                    )
+                    is None
+                )
 
     @staticmethod
     def test_load_steam_inventory_from_disk_falls_back_to_download() -> None:
@@ -311,7 +363,7 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
                 focus_on_marketable_items=True,
                 verbose=False,
             )
-            == "asset222"
+            is None
         )
         assert (
             inventory_utils.retrieve_asset_id(
@@ -343,6 +395,80 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
                 verbose=False,
             )
             is None
+        )
+
+    @staticmethod
+    def test_find_asset_ids_for_listing_returns_all_candidates() -> None:
+        inventory = make_inventory("1-A", ["asset2", "asset1"])
+
+        assert inventory_utils.find_asset_ids_for_listing("1-A", inventory) == [
+            "asset1",
+            "asset2",
+        ]
+        assert (
+            inventory_utils.retrieve_asset_id("1-A", inventory, verbose=False) is None
+        )
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            assert inventory_utils.retrieve_asset_id("1-A", inventory) is None
+            assert inventory_utils.retrieve_asset_id("missing", inventory) is None
+
+        assert "2 eligible asset IDs" in buffer.getvalue()
+        assert "no eligible asset ID" in buffer.getvalue()
+
+    @staticmethod
+    def test_find_asset_ids_for_listing_rejects_conflicting_descriptions() -> None:
+        inventory = make_inventory("1-A", ["asset1"])
+        description = inventory["rgDescriptions"]["description"]
+        inventory["rgDescriptions"]["conflict"] = {
+            **description,
+            "marketable": 0,
+        }
+
+        assert inventory_utils.find_asset_ids_for_listing("1-A", inventory) == []
+
+    @staticmethod
+    def test_find_asset_ids_for_listing_skips_malformed_entries() -> None:
+        inventory = make_inventory("1-A", ["asset1"])
+        inventory["rgDescriptions"]["description"]["marketable"] = " true "
+        inventory["rgDescriptions"]["non_dict"] = None
+        inventory["rgDescriptions"]["broken"] = {"market_hash_name": "1-A"}
+        inventory["rgInventory"]["non_dict"] = None
+        inventory["rgInventory"]["broken"] = {"classid": "class"}
+
+        assert inventory_utils.find_asset_ids_for_listing("1-A", inventory) == [
+            "asset1",
+        ]
+        assert inventory_utils.find_asset_ids_for_listing("1-A", {}) == []
+
+    @staticmethod
+    def test_find_new_asset_ids_for_listings_requires_a_unique_diff() -> None:
+        before = make_inventory("1-A", ["old"])
+        after = make_inventory("1-A", ["old", "new"])
+
+        assert inventory_utils.find_new_asset_ids_for_listings(
+            ["1-A"],
+            before,
+            after,
+        ) == {"1-A": "new"}
+
+        ambiguous = make_inventory("1-A", ["old", "new1", "new2"])
+        assert (
+            inventory_utils.find_new_asset_ids_for_listings(
+                ["1-A"],
+                before,
+                ambiguous,
+            )
+            == {}
+        )
+        assert (
+            inventory_utils.find_new_asset_ids_for_listings(
+                ["1-A"],
+                None,
+                after,
+            )
+            == {}
         )
 
     @staticmethod
@@ -382,15 +508,92 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
                 update_steam_inventory=False,
             )
 
-        assert results == {"290970-1849 Booster Pack": {"success": True}}
+        assert results == {
+            "290970-1849 Booster Pack": {"success": True},
+            "999-Unknown Booster Pack": None,
+        }
         sell_mock.assert_called_once_with(asset_id="asset111", price_in_cents=23)
 
     @staticmethod
+    def test_sell_booster_packs_for_batch_skips_ambiguous_candidates() -> None:
+        inventory = make_inventory("1-A", ["old", "new"])
+
+        with mock.patch("src.inventory_utils.sell_booster_pack") as sell_mock:
+            results = inventory_utils.sell_booster_packs_for_batch(
+                {"1-A": 10},
+                steam_inventory=inventory,
+            )
+
+        assert results == {"1-A": None}
+        sell_mock.assert_not_called()
+
+    @staticmethod
+    def test_sell_booster_packs_for_batch_validates_explicit_asset_id() -> None:
+        inventory = make_inventory("1-A", ["old", "new"])
+
+        with mock.patch(
+            "src.inventory_utils.sell_booster_pack",
+            return_value={"success": True},
+        ) as sell_mock:
+            results = inventory_utils.sell_booster_packs_for_batch(
+                {"1-A": 10},
+                asset_ids_by_listing_hash={"1-A": "new"},
+                steam_inventory=inventory,
+            )
+
+        assert results == {"1-A": {"success": True}}
+        sell_mock.assert_called_once_with(asset_id="new", price_in_cents=10)
+
+        with mock.patch("src.inventory_utils.sell_booster_pack") as sell_mock:
+            results = inventory_utils.sell_booster_packs_for_batch(
+                {"1-A": 10},
+                asset_ids_by_listing_hash={"1-A": "missing"},
+                steam_inventory=inventory,
+            )
+
+        assert results == {"1-A": None}
+        sell_mock.assert_not_called()
+
+    @staticmethod
+    def test_sell_booster_packs_for_batch_excludes_unavailable_asset_ids() -> None:
+        inventory = make_inventory("1-A", ["shared"])
+        description = inventory["rgDescriptions"]["description"]
+        inventory["rgDescriptions"]["second"] = {
+            **description,
+            "market_hash_name": "2-B",
+        }
+
+        for requires_confirmation in (0, 1):
+            sale_result = {
+                "success": True,
+                "requires_confirmation": requires_confirmation,
+            }
+            with mock.patch(
+                "src.inventory_utils.sell_booster_pack",
+                return_value=sale_result,
+            ) as sell_mock:
+                results = inventory_utils.sell_booster_packs_for_batch(
+                    {"1-A": 10, "2-B": 20},
+                    asset_ids_by_listing_hash={"1-A": "shared", "2-B": "shared"},
+                    steam_inventory=inventory,
+                )
+
+            assert results == {"1-A": sale_result, "2-B": None}
+            sell_mock.assert_called_once_with(asset_id="shared", price_in_cents=10)
+
+    @staticmethod
     def test_create_then_sell_booster_packs_for_batch() -> None:
-        creation_results = {"1-A Booster Pack": {"purchase_result": {"success": 1}}}
-        sale_results = {"1-A Booster Pack": {"success": True}}
+        listing_hash = "1-A Booster Pack"
+        before = make_inventory(listing_hash, ["old"])
+        after = make_inventory(listing_hash, ["old", "new"])
+        creation_results = {listing_hash: {"purchase_result": {"success": 1}}}
+        sale_results = {listing_hash: {"success": True}}
 
         with (
+            mock.patch(
+                "src.inventory_utils.load_steam_inventory",
+                side_effect=[before, after],
+            ) as load_mock,
             mock.patch(
                 "src.inventory_utils.create_booster_packs_for_batch",
                 return_value=creation_results,
@@ -404,19 +607,52 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
             ) as update_mock,
         ):
             result = inventory_utils.create_then_sell_booster_packs_for_batch(
-                {"1-A Booster Pack": 23},
+                {listing_hash: 23},
             )
 
         assert result == (creation_results, sale_results)
-        create_mock.assert_called_once_with(["1-A Booster Pack"])
-        sell_mock.assert_called_once()
-        update_mock.assert_called_once_with(creation_results)
+        assert load_mock.call_count == 2
+        create_mock.assert_called_once_with([listing_hash])
         sell_mock.assert_called_once_with(
-            {"1-A Booster Pack": 23},
+            {listing_hash: 23},
             update_steam_inventory=True,
             focus_on_marketable_items=True,
             profile_id=None,
+            asset_ids_by_listing_hash={listing_hash: "new"},
+            steam_inventory=after,
         )
+        update_mock.assert_called_once_with(creation_results)
+
+    @staticmethod
+    def test_create_then_sell_skips_sale_when_all_creations_fail() -> None:
+        listing_hash = "1-A Booster Pack"
+        creation_results = {listing_hash: None}
+        before = make_inventory(listing_hash, ["old"])
+
+        with (
+            mock.patch(
+                "src.inventory_utils.load_steam_inventory",
+                return_value=before,
+            ) as load_mock,
+            mock.patch(
+                "src.inventory_utils.create_booster_packs_for_batch",
+                return_value=creation_results,
+            ),
+            mock.patch(
+                "src.inventory_utils.sell_booster_packs_for_batch",
+            ) as sell_mock,
+            mock.patch("src.inventory_utils.update_and_save_next_creation_times"),
+        ):
+            result = inventory_utils.create_then_sell_booster_packs_for_batch(
+                {listing_hash: 23},
+            )
+
+        assert result == (creation_results, {})
+        load_mock.assert_called_once_with(
+            profile_id=None,
+            update_steam_inventory=True,
+        )
+        sell_mock.assert_not_called()
 
     @staticmethod
     def test_create_then_sell_skips_failed_creations() -> None:
@@ -430,8 +666,14 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
             "2-B Booster Pack": 20,
             "3-C Booster Pack": 30,
         }
+        before = make_inventory("3-C Booster Pack", [])
+        after = make_inventory("3-C Booster Pack", ["new"])
 
         with (
+            mock.patch(
+                "src.inventory_utils.load_steam_inventory",
+                side_effect=[before, after],
+            ),
             mock.patch(
                 "src.inventory_utils.create_booster_packs_for_batch",
                 return_value=creation_results,
@@ -445,6 +687,93 @@ class TestInventoryUtilsDeepMethods(unittest.TestCase):
             inventory_utils.create_then_sell_booster_packs_for_batch(prices)
 
         assert sell_mock.call_args.args[0] == {"3-C Booster Pack": 30}
+        assert sell_mock.call_args.kwargs["asset_ids_by_listing_hash"] == {
+            "3-C Booster Pack": "new",
+        }
+
+    @staticmethod
+    def test_create_then_sell_skips_ambiguous_new_assets() -> None:
+        listing_hash = "1-A Booster Pack"
+        before = make_inventory(listing_hash, ["old"])
+        after = make_inventory(listing_hash, ["old", "new1", "new2"])
+        creation_results = {listing_hash: {"purchase_result": {"success": 1}}}
+
+        with (
+            mock.patch(
+                "src.inventory_utils.load_steam_inventory",
+                side_effect=[before, after],
+            ),
+            mock.patch(
+                "src.inventory_utils.create_booster_packs_for_batch",
+                return_value=creation_results,
+            ),
+            mock.patch("src.inventory_utils.sell_booster_pack") as sell_mock,
+            mock.patch("src.inventory_utils.update_and_save_next_creation_times"),
+        ):
+            _creation_results, sale_results = (
+                inventory_utils.create_then_sell_booster_packs_for_batch(
+                    {listing_hash: 23},
+                )
+            )
+
+        assert sale_results == {listing_hash: None}
+        sell_mock.assert_not_called()
+
+    @staticmethod
+    def test_create_then_sell_does_not_sell_an_existing_asset() -> None:
+        listing_hash = "1-A Booster Pack"
+        inventory = make_inventory(listing_hash, ["old"])
+        creation_results = {listing_hash: {"purchase_result": {"success": 1}}}
+
+        with (
+            mock.patch(
+                "src.inventory_utils.load_steam_inventory",
+                side_effect=[inventory, inventory],
+            ),
+            mock.patch(
+                "src.inventory_utils.create_booster_packs_for_batch",
+                return_value=creation_results,
+            ),
+            mock.patch("src.inventory_utils.sell_booster_pack") as sell_mock,
+            mock.patch("src.inventory_utils.update_and_save_next_creation_times"),
+        ):
+            _creation_results, sale_results = (
+                inventory_utils.create_then_sell_booster_packs_for_batch(
+                    {listing_hash: 23},
+                )
+            )
+
+        assert sale_results == {listing_hash: None}
+        sell_mock.assert_not_called()
+
+    @staticmethod
+    def test_create_then_sell_requires_valid_before_inventory() -> None:
+        listing_hash = "1-A Booster Pack"
+        after = make_inventory(listing_hash, ["new"])
+        creation_results = {listing_hash: {"purchase_result": {"success": 1}}}
+
+        with (
+            mock.patch(
+                "src.inventory_utils.load_steam_inventory",
+                side_effect=[None, after],
+            ),
+            mock.patch(
+                "src.inventory_utils.create_booster_packs_for_batch",
+                return_value=creation_results,
+            ),
+            mock.patch(
+                "src.inventory_utils.sell_booster_packs_for_batch",
+            ) as sell_batch_mock,
+            mock.patch("src.inventory_utils.update_and_save_next_creation_times"),
+        ):
+            _creation_results, sale_results = (
+                inventory_utils.create_then_sell_booster_packs_for_batch(
+                    {listing_hash: 23},
+                )
+            )
+
+        assert sale_results == {listing_hash: None}
+        sell_batch_mock.assert_not_called()
 
     @staticmethod
     def test_update_and_save_next_creation_times() -> None:
