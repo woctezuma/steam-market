@@ -166,7 +166,7 @@ For unowned market listings, the foil workflow reads the exact listing's `GetGoo
 
 Goo values are cached by `(app_id, item_type, border_color)`, so listings with different metadata cannot share a cached value. Legacy app-only cache entries are ignored for lookups. Endpoint responses are accepted only when they contain a successful status and a non-negative integer `goo_value` (numeric strings are accepted). Unknown and unreliable results are tracked per listing hash, not per app ID.
 
-A cold cache can require one rate-limited listing-page request per eligible item because each page must be validated independently. Goo endpoint queries are deduplicated by their complete composite metadata key and use one shared limiter across the metadata and goo phases; duplicate listings with the same key cause only one endpoint query. Transient network errors and HTTP 429/5xx responses receive bounded exponential-backoff retries (`--max-retries` and `--retry-backoff-seconds`), while malformed successful responses are not retried. A final failure does not abort the remaining listings.
+A cold cache can require one rate-limited listing-page request per eligible item because each page must be validated independently. Goo endpoint queries are deduplicated by their complete composite metadata key and use one shared limiter across the metadata and goo phases; duplicate listings with the same key cause only one endpoint query. Transient network errors and HTTP 429/5xx responses receive bounded exponential-backoff retries (`--max-retries` and `--retry-backoff-seconds`), while malformed successful responses are not retried. Valid `Retry-After` delta-seconds and HTTP-date headers increase the delay when present. At most five retries are allowed, and the compatibility goo helper uses the same retrying, rate-limited procedure. A final failure does not abort the remaining listings.
 
 Cached listing metadata and goo values have a default TTL of 24 hours. Use `--goo-data-ttl-seconds` to change it, or `0` to make every entry expire. `--refresh-goo-data` forces an immediate refresh of both caches. Legacy integer cache values remain readable; successful refreshes write `{ "value": ..., "fetched_at": ... }` entries, while untouched entries retain their existing representation. Missing timestamps are stale when TTL is enabled.
 
@@ -181,7 +181,7 @@ python -m src.migrate_goo_cache \
   --listing-details /path/to/validated_listing_details.json
 ```
 
-The source must differ from the destination and is preserved. Explicit composite entries win over legacy candidates, conflicting candidates are reported and skipped, and ambiguous or invalid entries are never guessed. An existing destination is protected unless `--overwrite` is explicitly supplied. Routine migrations should use a destination outside tracked `data/`; the normal workflow never runs this command implicitly, and this PR does not modify tracked snapshots.
+The source must differ from the destination and is preserved. Explicit composite entries win over legacy candidates, conflicting candidates are reported and skipped, and ambiguous or invalid entries are never guessed. An existing destination is protected by atomic no-clobber publication unless `--overwrite` is explicitly supplied. Routine migrations should use a destination outside tracked `data/`; the normal workflow never runs this command implicitly, and this PR does not modify tracked snapshots.
 
 ## Drop-rate estimates
 

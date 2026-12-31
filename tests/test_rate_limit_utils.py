@@ -67,15 +67,58 @@ class TestRateLimiterMethods(unittest.TestCase):
         assert rate_limit_utils.get_retry_backoff(0, 0.5) == 0.5
         assert rate_limit_utils.get_retry_backoff(1, 0.5) == 1.0
         assert rate_limit_utils.get_retry_backoff(20, 0.5) == 30.0
+        assert (
+            rate_limit_utils.get_retry_backoff(
+                0,
+                0.5,
+                retry_after_seconds=7.0,
+            )
+            == 7.0
+        )
+        assert (
+            rate_limit_utils.get_retry_backoff(
+                1,
+                0.5,
+                retry_after_seconds=0.25,
+            )
+            == 1.0
+        )
+        assert (
+            rate_limit_utils.get_retry_backoff(
+                0,
+                0.5,
+                retry_after_seconds=float("nan"),
+            )
+            == 0.5
+        )
         assert rate_limit_utils.is_retryable_status(429)
         assert rate_limit_utils.is_retryable_status(500)
         assert not rate_limit_utils.is_retryable_status(404)
         assert rate_limit_utils.is_retryable_status(None)
 
     @staticmethod
+    def test_retry_after_accepts_delta_seconds_and_http_dates() -> None:
+        http_date = "Wed, 21 Oct 2015 07:28:00 GMT"
+        assert rate_limit_utils.parse_retry_after(None) is None
+        assert rate_limit_utils.parse_retry_after("7") == 7.0
+        assert rate_limit_utils.parse_retry_after(http_date, now=1445412475) == 5.0
+        assert rate_limit_utils.parse_retry_after(http_date, now=1445412485) == 0.0
+        assert rate_limit_utils.parse_retry_after("-1") is None
+        assert rate_limit_utils.parse_retry_after("invalid") is None
+        assert rate_limit_utils.parse_retry_after(str(10**1000)) is None
+        assert rate_limit_utils.parse_retry_after(http_date, now=float("nan")) is None
+
+    @staticmethod
     def test_invalid_retry_options_are_rejected() -> None:
         with pytest.raises(ValueError, match="non-negative"):
             rate_limit_utils.validate_retry_options(-1, 1.0)
+        with pytest.raises(ValueError, match="non-negative"):
+            rate_limit_utils.validate_retry_options(1.5, 1.0)
+        with pytest.raises(ValueError, match="must not exceed"):
+            rate_limit_utils.validate_retry_options(
+                rate_limit_utils.MAX_RETRY_COUNT + 1,
+                1.0,
+            )
         with pytest.raises(ValueError, match="finite and non-negative"):
             rate_limit_utils.validate_retry_options(1, -0.1)
         with pytest.raises(ValueError, match="finite and non-negative"):

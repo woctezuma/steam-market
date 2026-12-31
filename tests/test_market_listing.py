@@ -296,13 +296,13 @@ class TestMarketListingDeepMethods(unittest.TestCase):
         refresh_failures: set[str] = set()
         sleep_mock = mock.Mock()
         with mock.patch(
-            "src.market_listing.get_listing_details",
+            "src.market_listing.get_listing_details_with_retry_info",
             side_effect=[
-                ({"1-A": {"item_nameid": 1}}, 200),
-                ({}, 500),
-                ({}, 500),
-                ({}, 500),
-                ({"3-C": {"item_nameid": 3}}, 200),
+                ({"1-A": {"item_nameid": 1}}, 200, None),
+                ({}, 500, None),
+                ({}, 500, None),
+                ({}, 500, None),
+                ({"3-C": {"item_nameid": 3}}, 200, None),
             ],
         ):
             all_details = market_listing.get_listing_details_batch(
@@ -324,10 +324,10 @@ class TestMarketListingDeepMethods(unittest.TestCase):
     def test_get_listing_details_batch_rate_limit() -> None:
         with (
             mock.patch(
-                "src.market_listing.get_listing_details",
+                "src.market_listing.get_listing_details_with_retry_info",
                 side_effect=[
-                    ({"1-A": {"item_nameid": 1}}, 200),
-                    ({"2-B": {"item_nameid": 2}}, 200),
+                    ({"1-A": {"item_nameid": 1}}, 200, None),
+                    ({"2-B": {"item_nameid": 2}}, 200, None),
                 ],
             ),
             mock.patch(
@@ -350,8 +350,8 @@ class TestMarketListingDeepMethods(unittest.TestCase):
             file_name = str(Path(tmp_dir) / "listing_details.json")
 
             with mock.patch(
-                "src.market_listing.get_listing_details",
-                return_value=({"1-A": {"item_nameid": 1}}, 200),
+                "src.market_listing.get_listing_details_with_retry_info",
+                return_value=({"1-A": {"item_nameid": 1}}, 200, None),
             ):
                 all_details = market_listing.update_all_listing_details(
                     listing_hashes=["1-A"],
@@ -374,8 +374,8 @@ class TestMarketListingDeepMethods(unittest.TestCase):
                     return_value={"1-A": {}},
                 ),
                 mock.patch(
-                    "src.market_listing.get_listing_details",
-                    return_value=({"1-A": {"item_nameid": 1}}, 200),
+                    "src.market_listing.get_listing_details_with_retry_info",
+                    return_value=({"1-A": {"item_nameid": 1}}, 200, None),
                 ),
             ):
                 all_details = market_listing.update_all_listing_details(
@@ -564,7 +564,7 @@ def test_failed_listing_refresh_preserves_valid_cached_details() -> None:
     }
     failures: set[str] = set()
     with mock.patch(
-        "src.market_listing.get_listing_details",
+        "src.market_listing.get_listing_details_with_retry_info",
         return_value=(
             {
                 listing_hash: {
@@ -574,6 +574,7 @@ def test_failed_listing_refresh_preserves_valid_cached_details() -> None:
                 },
             },
             200,
+            None,
         ),
     ):
         result = market_listing.get_listing_details_batch(
@@ -591,8 +592,8 @@ def test_failed_listing_refresh_preserves_valid_cached_details() -> None:
 
     failures.clear()
     with mock.patch(
-        "src.market_listing.get_listing_details",
-        return_value=({}, 500),
+        "src.market_listing.get_listing_details_with_retry_info",
+        return_value=({}, 500, None),
     ):
         result = market_listing.get_listing_details_batch(
             [listing_hash],
@@ -657,11 +658,43 @@ def test_listing_metadata_ttl_uses_fetched_at_and_missing_timestamps_are_stale()
             update_mock.assert_called_once()
 
 
+def test_listing_retry_after_header_controls_backoff() -> None:
+    sleep_mock = mock.Mock()
+    with responses.RequestsMock(assert_all_requests_are_fired=True) as local_mock:
+        url_pattern = re.compile(r"https://steamcommunity\.com/market/listings/.*")
+        local_mock.add(
+            responses.GET,
+            url_pattern,
+            status=429,
+            headers={"Retry-After": "9"},
+        )
+        local_mock.add(
+            responses.GET,
+            url_pattern,
+            body="<html><body><script>var x = 1;</script></body></html>",
+            status=200,
+        )
+
+        result = market_listing.get_listing_details_batch(
+            ["1-A"],
+            save_to_disk=False,
+            max_retries=1,
+            retry_backoff_seconds=0.5,
+            clock=lambda: 1000.0,
+            sleep=sleep_mock,
+        )
+        call_count = len(local_mock.calls)
+
+    assert call_count == 2
+    sleep_mock.assert_called_once_with(9.0)
+    assert result["1-A"]["item_nameid"] is None
+
+
 def test_non_retryable_listing_status_is_not_retried() -> None:
     failures: set[str] = set()
     with mock.patch(
-        "src.market_listing.get_listing_details",
-        side_effect=[({}, 404), ({"2-B": {"item_nameid": 2}}, 200)],
+        "src.market_listing.get_listing_details_with_retry_info",
+        side_effect=[({}, 404, None), ({"2-B": {"item_nameid": 2}}, 200, None)],
     ) as get_mock:
         result = market_listing.get_listing_details_batch(
             ["1-A", "2-B"],
@@ -689,7 +722,7 @@ def test_malformed_listing_response_preserves_previous_without_retry() -> None:
     }
     failures: set[str] = set()
     with mock.patch(
-        "src.market_listing.get_listing_details",
+        "src.market_listing.get_listing_details_with_retry_info",
         side_effect=ValueError("malformed HTML"),
     ) as get_mock:
         result = market_listing.get_listing_details_batch(
@@ -707,7 +740,7 @@ def test_malformed_listing_response_preserves_previous_without_retry() -> None:
 
 def test_request_exception_is_retried_and_single_lookup_fails_closed() -> None:
     with mock.patch(
-        "src.market_listing.get_listing_details",
+        "src.market_listing.get_listing_details_with_retry_info",
         side_effect=requests.RequestException("temporary"),
     ) as get_mock:
         result = market_listing.get_listing_details_batch(

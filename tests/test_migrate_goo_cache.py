@@ -157,6 +157,40 @@ def test_migration_protects_existing_destination_unless_overwrite_is_explicit() 
         assert json.loads(destination.read_text(encoding="utf-8")) == result
 
 
+def test_migration_no_overwrite_is_atomic_when_destination_appears_during_read() -> (
+    None
+):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        root = Path(tmp_dir)
+        source = root / "source.json"
+        destination = root / "destination.json"
+        source.write_text(json.dumps({"1": 100}), encoding="utf-8")
+        concurrent_payload = json.dumps({"new": 1})
+
+        def create_destination_then_load(_file_name: str) -> dict[str, object]:
+            destination.write_text(concurrent_payload, encoding="utf-8")
+            return {"1": 100}
+
+        with (
+            mock.patch(
+                "src.migrate_goo_cache.load_json",
+                side_effect=create_destination_then_load,
+            ),
+            pytest.raises(FileExistsError, match="overwrite"),
+        ):
+            migrate_legacy_goo_cache(
+                str(source),
+                str(destination),
+                {"1-A": make_details("1")},
+            )
+
+        assert destination.read_text(encoding="utf-8") == concurrent_payload
+        assert {path.name for path in root.iterdir()} == {
+            source.name,
+            destination.name,
+        }
+
+
 def test_migration_preserves_timestamps_on_explicit_composite_entries() -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         root = Path(tmp_dir)

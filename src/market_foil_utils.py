@@ -34,6 +34,7 @@ from src.rate_limit_utils import (
     RateLimiter,
     get_retry_backoff,
     is_retryable_status,
+    parse_retry_after,
     validate_retry_options,
 )
 from src.sack_of_gems import get_num_gems_per_sack_of_gems, load_sack_of_gems_price
@@ -163,13 +164,14 @@ def get_steam_goo_value_parameters(
     }
 
 
-def query_goo_value_with_status(
+def query_goo_value_with_retry_info(
     app_id: str,
     item_type: int | None,
     *,
     border_color: int | None = None,
+    clock: Callable[[], float] | None = None,
     verbose: bool = True,
-) -> tuple[int | None, int | None]:
+) -> tuple[int | None, int | None, float | None]:
     metadata = validate_goo_value_metadata(
         {
             "app_id": app_id,
@@ -178,7 +180,7 @@ def query_goo_value_with_status(
         },
     )
     if metadata is None:
-        return None, None
+        return None, None, None
 
     cookie = get_cookie_dict()
     req_data = get_steam_goo_value_parameters(
@@ -195,16 +197,19 @@ def query_goo_value_with_status(
             timeout=TIMEOUT_IN_SECONDS,
         )
     except requests.RequestException:
-        return None, None
+        return None, None, None
     cookie = update_cookie_from_response(cookie, resp_data)
 
+    retry_after_header = resp_data.headers.get("Retry-After")
+    now = (clock or time.time)() if retry_after_header is not None else None
+    retry_after = parse_retry_after(retry_after_header, now=now)
     if not resp_data.ok:
-        return None, resp_data.status_code
+        return None, resp_data.status_code, retry_after
 
     try:
         payload = resp_data.json()
     except (TypeError, ValueError):
-        return None, resp_data.status_code
+        return None, resp_data.status_code, retry_after
 
     goo_value = parse_goo_value_response(payload)
     if verbose and goo_value is not None and goo_value > 0:
@@ -213,7 +218,23 @@ def query_goo_value_with_status(
             f"Border color: {border_color} ; Goo value: {goo_value} gems",
         )
 
-    return goo_value, resp_data.status_code
+    return goo_value, resp_data.status_code, retry_after
+
+
+def query_goo_value_with_status(
+    app_id: str,
+    item_type: int | None,
+    *,
+    border_color: int | None = None,
+    verbose: bool = True,
+) -> tuple[int | None, int | None]:
+    value, status_code, _ = query_goo_value_with_retry_info(
+        app_id,
+        item_type,
+        border_color=border_color,
+        verbose=verbose,
+    )
+    return value, status_code
 
 
 def query_goo_value(
@@ -230,6 +251,59 @@ def query_goo_value(
         verbose=verbose,
     )
     return value
+
+
+def query_goo_value_with_retries(
+    app_id: str,
+    item_type: int | None,
+    *,
+    border_color: int | None = None,
+    rate_limiter: RateLimiter | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    verbose: bool = True,
+) -> tuple[int | None, int | None, int]:
+    validate_retry_options(max_retries, retry_backoff_seconds)
+    metadata = validate_goo_value_metadata(
+        {
+            "app_id": app_id,
+            "item_type": item_type,
+            "border_color": border_color,
+        },
+    )
+    if metadata is None:
+        return None, None, 0
+
+    limiter = rate_limiter if rate_limiter is not None else create_shared_rate_limiter()
+    sleep_fn = sleep or time.sleep
+    attempt = 0
+    while True:
+        limiter.before_query()
+        goo_value, status_code, retry_after = query_goo_value_with_retry_info(
+            app_id=metadata["app_id"],
+            item_type=metadata["item_type"],
+            border_color=metadata["border_color"],
+            clock=clock,
+            verbose=verbose,
+        )
+        attempts = attempt + 1
+        if (
+            goo_value is not None
+            or not is_retryable_status(status_code)
+            or attempt >= max_retries
+        ):
+            return goo_value, status_code, attempts
+
+        sleep_fn(
+            get_retry_backoff(
+                attempt,
+                retry_backoff_seconds,
+                retry_after_seconds=retry_after,
+            ),
+        )
+        attempt += 1
 
 
 def get_listings_for_foil_cards(
@@ -916,27 +990,25 @@ def download_missing_goo_details(
         ):
             metadata = metadata_by_cache_key[cache_key]
             previous_value = _get_cached_goo_value(all_goo_details, cache_key)
-            for attempt in range(max_retries + 1):
-                limiter.before_query()
-                goo_value, status_code = query_goo_value_with_status(
-                    app_id=metadata["app_id"],
-                    item_type=metadata["item_type"],
-                    border_color=metadata["border_color"],
-                    verbose=verbose,
-                )
-                query_count += 1
+            goo_value, _, attempts = query_goo_value_with_retries(
+                app_id=metadata["app_id"],
+                item_type=metadata["item_type"],
+                border_color=metadata["border_color"],
+                rate_limiter=limiter,
+                max_retries=max_retries,
+                retry_backoff_seconds=retry_backoff_seconds,
+                clock=clock,
+                sleep=sleep_fn,
+                verbose=verbose,
+            )
+            query_count += attempts
 
-                if goo_value is not None:
-                    all_goo_details[cache_key] = goo_value
-                    fetched_at[cache_key] = current_time()
-                    if refresh_failures is not None:
-                        refresh_failures.discard(cache_key)
-                    break
-
-                if is_retryable_status(status_code) and attempt < max_retries:
-                    sleep_fn(get_retry_backoff(attempt, retry_backoff_seconds))
-                    continue
-
+            if goo_value is not None:
+                all_goo_details[cache_key] = goo_value
+                fetched_at[cache_key] = current_time()
+                if refresh_failures is not None:
+                    refresh_failures.discard(cache_key)
+            else:
                 if refresh_failures is not None:
                     refresh_failures.add(cache_key)
                 if previous_value is None:
@@ -945,7 +1017,6 @@ def download_missing_goo_details(
                 print(
                     f"Goo value refresh failed for {cache_key}; keeping previous data."
                 )
-                break
 
             if query_count % num_queries_between_save == 0:
                 print(f"Saving after {query_count} queries.")
@@ -1069,9 +1140,15 @@ def download_goo_value_for_app_id(
     listing_details_output_file_name: str | None = None,
     dictionary_of_representative_listing_hashes: dict[str, list[str]] | None = None,
     *,
+    rate_limiter: RateLimiter | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
     verbose: bool = True,
 ) -> int | None:
     del dictionary_of_representative_listing_hashes
+    validate_retry_options(max_retries, retry_backoff_seconds)
     metadata = _find_consistent_goo_value_metadata_for_app_id(
         app_id,
         groups_by_app_id,
@@ -1082,12 +1159,18 @@ def download_goo_value_for_app_id(
     if metadata is None:
         return None
 
-    return query_goo_value(
+    goo_value, _, _ = query_goo_value_with_retries(
         app_id=metadata["app_id"],
         item_type=metadata["item_type"],
         border_color=metadata["border_color"],
+        rate_limiter=rate_limiter,
+        max_retries=max_retries,
+        retry_backoff_seconds=retry_backoff_seconds,
+        clock=clock,
+        sleep=sleep,
         verbose=verbose,
     )
+    return goo_value
 
 
 def build_dictionary_of_representative_listing_hashes(

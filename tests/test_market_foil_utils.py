@@ -11,6 +11,7 @@ import responses
 from src import (
     market_foil_utils,
 )
+from src.rate_limit_utils import RateLimiter
 
 
 def make_listing_details(
@@ -485,6 +486,45 @@ class TestMarketFoilUtilsDeepMethods(unittest.TestCase):
         assert goo_value == 100
 
     @staticmethod
+    def test_download_goo_value_for_app_id_honors_retry_after_and_shared_limiter() -> (
+        None
+    ):
+        limiter = RateLimiter({"max_num_queries": 100, "cooldown": 0})
+        sleep_mock = mock.Mock()
+        with responses.RequestsMock(assert_all_requests_are_fired=True) as local_mock:
+            local_mock.add(
+                responses.GET,
+                market_foil_utils.get_steam_goo_value_url(),
+                status=429,
+                headers={"Retry-After": "7"},
+            )
+            local_mock.add(
+                responses.GET,
+                market_foil_utils.get_steam_goo_value_url(),
+                json={"success": 1, "goo_value": "100"},
+                status=200,
+            )
+
+            goo_value = market_foil_utils.download_goo_value_for_app_id(
+                "1",
+                {"1": ["1-A"]},
+                ["1-A"],
+                all_listing_details={"1-A": make_listing_details("1")},
+                rate_limiter=limiter,
+                max_retries=1,
+                retry_backoff_seconds=0.5,
+                clock=lambda: 1000.0,
+                sleep=sleep_mock,
+                verbose=False,
+            )
+            call_count = len(local_mock.calls)
+
+        assert goo_value == 100
+        assert call_count == 2
+        sleep_mock.assert_called_once_with(7.0)
+        assert limiter.query_count == 2
+
+    @staticmethod
     def test_download_missing_goo_details() -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             goo_file = str(Path(tmp_dir) / "goo_details.json")
@@ -544,12 +584,12 @@ class TestMarketFoilUtilsDeepMethods(unittest.TestCase):
             goo_file = str(Path(tmp_dir) / "goo_details.json")
             market_foil_utils.save_all_goo_details({make_goo_key("1"): None}, goo_file)
 
-            def download(app_id: str, **_kwargs: object) -> tuple[int, int]:
-                return int(app_id) * 100, 200
+            def download(app_id: str, **_kwargs: object) -> tuple[int, int, None]:
+                return int(app_id) * 100, 200, None
 
             with (
                 mock.patch(
-                    "src.market_foil_utils.query_goo_value_with_status",
+                    "src.market_foil_utils.query_goo_value_with_retry_info",
                     side_effect=download,
                 ) as download_mock,
                 mock.patch(
@@ -599,12 +639,39 @@ def test_query_goo_value_requires_complete_metadata_before_http() -> None:
     get_mock.assert_not_called()
 
 
+def test_query_goo_value_with_retries_fail_closed_without_retrying_invalid_results() -> (
+    None
+):
+    limiter = RateLimiter({"max_num_queries": 100, "cooldown": 0})
+    with mock.patch(
+        "src.market_foil_utils.query_goo_value_with_retry_info"
+    ) as query_mock:
+        assert market_foil_utils.query_goo_value_with_retries(
+            "1",
+            None,
+            border_color=1,
+            rate_limiter=limiter,
+        ) == (None, None, 0)
+        query_mock.assert_not_called()
+
+        query_mock.return_value = (None, 404, None)
+        assert market_foil_utils.query_goo_value_with_retries(
+            "1",
+            15,
+            border_color=1,
+            rate_limiter=limiter,
+            max_retries=5,
+        ) == (None, 404, 1)
+
+    assert limiter.query_count == 1
+
+
 def test_download_missing_goo_details_skips_invalid_metadata() -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         goo_file = str(Path(tmp_dir) / "goo_details.json")
         with (
             mock.patch(
-                "src.market_foil_utils.query_goo_value_with_status"
+                "src.market_foil_utils.query_goo_value_with_retry_info"
             ) as query_mock,
             mock.patch(
                 "src.market_foil_utils.get_rate_limits",
@@ -633,15 +700,15 @@ def test_download_missing_goo_details_uses_independent_metadata_keys() -> None:
         item_type: int,
         border_color: int,
         **_kwargs: object,
-    ) -> tuple[int, int]:
+    ) -> tuple[int, int, None]:
         del app_id
-        return item_type * 100 + border_color, 200
+        return item_type * 100 + border_color, 200, None
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         goo_file = str(Path(tmp_dir) / "goo_details.json")
         with (
             mock.patch(
-                "src.market_foil_utils.query_goo_value_with_status",
+                "src.market_foil_utils.query_goo_value_with_retry_info",
                 side_effect=fake_query,
             ) as query_mock,
             mock.patch(
@@ -691,7 +758,7 @@ def test_legacy_app_only_cache_is_not_used_for_arbitrage() -> None:
 
 
 def test_download_goo_value_for_app_id_rejects_conflicting_metadata() -> None:
-    with mock.patch("src.market_foil_utils.query_goo_value") as query_mock:
+    with mock.patch("src.market_foil_utils.query_goo_value_with_retries") as query_mock:
         result = market_foil_utils.download_goo_value_for_app_id(
             "1",
             {"1": ["1-A", "1-B"]},
@@ -867,8 +934,8 @@ def test_duplicate_composite_metadata_keys_cause_one_goo_query() -> None:
         goo_file = str(Path(tmp_dir) / "goo_details.json")
         with (
             mock.patch(
-                "src.market_foil_utils.query_goo_value_with_status",
-                return_value=(100, 200),
+                "src.market_foil_utils.query_goo_value_with_retry_info",
+                return_value=(100, 200, None),
             ) as query_mock,
             mock.patch(
                 "src.market_foil_utils.get_rate_limits",
@@ -919,8 +986,8 @@ def test_force_refresh_requeries_valid_cached_goo_values() -> None:
 
         with (
             mock.patch(
-                "src.market_foil_utils.query_goo_value_with_status",
-                return_value=(200, 200),
+                "src.market_foil_utils.query_goo_value_with_retry_info",
+                return_value=(200, 200, None),
             ) as query_mock,
             mock.patch(
                 "src.market_foil_utils.get_rate_limits",
@@ -964,8 +1031,8 @@ def test_failed_refresh_preserves_value_and_marks_it_unusable() -> None:
         sleep_mock = mock.Mock()
         with (
             mock.patch(
-                "src.market_foil_utils.query_goo_value_with_status",
-                return_value=(None, 500),
+                "src.market_foil_utils.query_goo_value_with_retry_info",
+                return_value=(None, 500, None),
             ) as query_mock,
             mock.patch(
                 "src.market_foil_utils.get_rate_limits",
@@ -1016,7 +1083,7 @@ def test_failed_refresh_preserves_value_and_marks_it_unusable() -> None:
                 == {}
             )
 
-            query_mock.return_value = (200, 200)
+            query_mock.return_value = (200, 200, None)
             recovered = market_foil_utils.download_missing_goo_details(
                 {"1": [listing_hash]},
                 [listing_hash],

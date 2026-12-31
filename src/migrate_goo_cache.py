@@ -134,10 +134,16 @@ def migrate_legacy_goo_cache(
         if len(candidates) > 1 and skipped is not None:
             skipped.append(f"{destination_key}: duplicate equivalent legacy entries")
 
-    save_json(
-        make_goo_cache_payload(migrated, migrated_fetched_at),
-        destination_file_name,
-    )
+    try:
+        save_json(
+            make_goo_cache_payload(migrated, migrated_fetched_at),
+            destination_file_name,
+            overwrite=overwrite,
+        )
+    except FileExistsError:
+        if overwrite:
+            raise
+        raise FileExistsError(_DESTINATION_EXISTS_ERROR) from None
     return migrated
 
 
