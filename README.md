@@ -181,7 +181,9 @@ python -m src.migrate_goo_cache \
   --listing-details /path/to/validated_listing_details.json
 ```
 
-The source must differ from the destination and is preserved. Explicit composite entries win over legacy candidates, conflicting candidates are reported and skipped, and ambiguous or invalid entries are never guessed. An existing destination is protected by atomic no-clobber publication unless `--overwrite` is explicitly supplied. Routine migrations should use a destination outside tracked `data/`; the normal workflow never runs this command implicitly, and this PR does not modify tracked snapshots.
+The source must differ from the destination and is preserved. Explicit composite entries win over legacy candidates, conflicting candidates are reported and skipped, and ambiguous or invalid entries are never guessed. An existing destination is protected by atomic no-clobber publication unless `--overwrite` is explicitly supplied.
+
+Atomic no-clobber publication requires hard-link support from the filesystem and mount driver. NTFS on Windows 10 and common Linux filesystems such as ext4, XFS, and Btrfs support it; FAT32/exFAT and some object-storage or WebDAV mounts do not. On unsupported targets, migration aborts with `OSError` and cleans up its temporary file rather than falling back to an unsafe overwrite. Routine migrations should use a destination outside tracked `data/`; the normal workflow never runs this command implicitly, and this PR does not modify tracked snapshots.
 
 ## Drop-rate estimates
 
