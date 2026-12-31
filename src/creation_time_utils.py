@@ -116,19 +116,16 @@ def get_time_struct_from_str(
         ).astimezone(datetime.UTC)
 
     else:
-        try:
-            time_struct = datetime.datetime.strptime(
+        current_year = get_current_time().year
+        time_struct = datetime.datetime.strptime(
+            prepend_year_to_time_as_str(
                 formatted_time_as_str,
-                get_creation_time_format(),
-            ).astimezone(datetime.UTC)
-        except ValueError:
-            # For February 29th during a leap year, it is necessary to specify the year before calling strptime().
-            # Reference: https://github.com/python/cpython/commit/56027ccd6b9dab4a090e4fef8574933fb9a36ff2
-
-            time_struct = get_time_struct_from_str(
-                formatted_time_as_str,
-                use_current_year=True,
-            )
+                year_to_prepend=current_year,
+            ),
+            get_creation_time_format(prepend_year=True),
+        ).astimezone(datetime.UTC)
+        if (time_struct.month, time_struct.day) != (2, 29):
+            time_struct = time_struct.replace(year=1900)
 
     return time_struct
 
