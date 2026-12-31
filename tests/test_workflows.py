@@ -335,7 +335,7 @@ class TestOfflineFoilWorkflow(unittest.TestCase):
         listing_hash = "1-A (Foil)"
         with tempfile.TemporaryDirectory() as tmp_dir:
             with mock.patch(
-                "src.market_foil_utils.query_goo_value_with_status",
+                "src.market_foil_utils.query_goo_value_with_retry_info",
             ) as query_mock:
                 print_mock, request_urls = TestOfflineFoilWorkflow.run_workflow(
                     make_unowned_listing_html(listing_hash, [15, 16]),
@@ -451,8 +451,8 @@ class TestOfflineFoilWorkflow(unittest.TestCase):
         sleep_mock = mock.Mock()
         with tempfile.TemporaryDirectory() as tmp_dir:
             with mock.patch(
-                "src.market_foil_utils.query_goo_value_with_status",
-                return_value=(None, 500),
+                "src.market_foil_utils.query_goo_value_with_retry_info",
+                return_value=(None, 500, None),
             ) as query_mock:
                 print_mock, _ = TestOfflineFoilWorkflow.run_workflow(
                     make_unowned_listing_html(listing_hash, [15]),
@@ -487,7 +487,7 @@ class TestOfflineFoilWorkflow(unittest.TestCase):
         listing_hash = "1-A"
         with tempfile.TemporaryDirectory() as tmp_dir:
             with mock.patch(
-                "src.market_foil_utils.query_goo_value_with_status",
+                "src.market_foil_utils.query_goo_value_with_retry_info",
             ) as query_mock:
                 print_mock, _ = TestOfflineFoilWorkflow.run_workflow(
                     make_unowned_listing_html(listing_hash, [15]),

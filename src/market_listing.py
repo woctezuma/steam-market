@@ -27,6 +27,7 @@ from src.rate_limit_utils import (
     RateLimiter,
     get_retry_backoff,
     is_retryable_status,
+    parse_retry_after,
     validate_retry_options,
 )
 from src.utils import (
@@ -186,12 +187,13 @@ def parse_item_name_id(
     return item_nameid, is_marketable, item_type_no
 
 
-def get_listing_details(
+def get_listing_details_with_retry_info(
     listing_hash: str,
     cookie: dict[str, str] | None = None,
     *,
     render_as_json: bool = False,
-) -> tuple[dict[str, ListingDetails], int]:
+    clock: Callable[[], float] | None = None,
+) -> tuple[dict[str, ListingDetails], int, float | None]:
     listing_details: dict[str, ListingDetails] = {}
 
     url = get_steam_market_listing_url(
@@ -211,6 +213,9 @@ def get_listing_details(
     )
     cookie = update_cookie_from_response(cookie, resp_data)
 
+    retry_after_header = resp_data.headers.get("Retry-After")
+    now = (clock or time.time)() if retry_after_header is not None else None
+    retry_after = parse_retry_after(retry_after_header, now=now)
     if resp_data.ok:
         html_doc = resp_data.text
 
@@ -261,6 +266,20 @@ def get_listing_details(
                 listing_details[listing_hash]["asset_id"] = goo_metadata["asset_id"]
 
     status_code = resp_data.status_code
+    return listing_details, status_code, retry_after
+
+
+def get_listing_details(
+    listing_hash: str,
+    cookie: dict[str, str] | None = None,
+    *,
+    render_as_json: bool = False,
+) -> tuple[dict[str, ListingDetails], int]:
+    listing_details, status_code, _ = get_listing_details_with_retry_info(
+        listing_hash,
+        cookie,
+        render_as_json=render_as_json,
+    )
     return listing_details, status_code
 
 
@@ -357,14 +376,17 @@ def get_listing_details_batch(
             for attempt in range(max_retries + 1):
                 rate_limiter.before_query()
                 try:
-                    fresh_details, status_code = get_listing_details(
-                        listing_hash=listing_hash,
-                        cookie=cookie,
+                    fresh_details, status_code, retry_after = (
+                        get_listing_details_with_retry_info(
+                            listing_hash=listing_hash,
+                            cookie=cookie,
+                            clock=clock,
+                        )
                     )
                 except requests.RequestException:
-                    fresh_details, status_code = {}, None
+                    fresh_details, status_code, retry_after = {}, None, None
                 except (ValueError, TypeError, KeyError, IndexError):
-                    fresh_details, status_code = {}, HTTPStatus.OK
+                    fresh_details, status_code, retry_after = {}, HTTPStatus.OK, None
 
                 if status_code == HTTPStatus.OK:
                     fresh = fresh_details.get(listing_hash)
@@ -389,7 +411,13 @@ def get_listing_details_batch(
                     break
 
                 if is_retryable_status(status_code) and attempt < max_retries:
-                    sleep_fn(get_retry_backoff(attempt, retry_backoff_seconds))
+                    sleep_fn(
+                        get_retry_backoff(
+                            attempt,
+                            retry_backoff_seconds,
+                            retry_after_seconds=retry_after,
+                        ),
+                    )
                     continue
 
                 print(

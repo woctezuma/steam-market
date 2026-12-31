@@ -28,6 +28,7 @@ from src.market_listing import get_item_nameid_batch, load_all_listing_details
 from src.rate_limit_utils import (
     DEFAULT_MAX_RETRIES,
     DEFAULT_RETRY_BACKOFF_SECONDS,
+    MAX_RETRY_COUNT,
     RateLimiter,
     validate_retry_options,
 )
@@ -275,7 +276,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--max-retries",
         type=int,
         default=DEFAULT_MAX_RETRIES,
-        help="maximum retries for transient listing and goo request failures",
+        help=f"maximum retries (0-{MAX_RETRY_COUNT}) for transient listing and goo failures",
     )
     parser.add_argument(
         "--retry-backoff-seconds",

@@ -63,6 +63,7 @@ def save_json(
     *,
     prettify: bool = True,
     indent: int = 4,
+    overwrite: bool = True,
 ) -> None:
     path = Path(fname)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,6 +85,9 @@ def save_json(
             f.flush()
             os.fsync(f.fileno())
 
-        temporary_path.replace(path)
+        if overwrite:
+            temporary_path.replace(path)
+        else:
+            os.link(temporary_path, path)
     finally:
         temporary_path.unlink(missing_ok=True)
