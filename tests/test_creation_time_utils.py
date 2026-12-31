@@ -1,6 +1,7 @@
 import datetime
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -37,8 +38,13 @@ class TestCreationTimeUtilsMethods(unittest.TestCase):
 class TestCreationTimeUtilsParsingMethods(unittest.TestCase):
     @staticmethod
     def test_get_time_struct_from_str() -> None:
-        time_struct = creation_time_utils.get_time_struct_from_str("14 Sep @ 10:48pm")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            time_struct = creation_time_utils.get_time_struct_from_str(
+                "14 Sep @ 10:48pm",
+            )
 
+        assert time_struct.year == 1900
         assert (
             time_struct.month,
             time_struct.day,
