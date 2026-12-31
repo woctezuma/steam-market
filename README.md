@@ -21,8 +21,12 @@ Arbitrages could consist in:
 -   Install the required packages:
 
 ```bash
-pip install -r requirements.txt
+python -m pip install .
 ```
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development installation, tests, lint, type checks, coverage gates, and pre-commit commands. Version pins are centralized in `pyproject.toml`; the requirements files are compatibility entry points.
 
 ## Data acquisition
 
@@ -50,6 +54,11 @@ To relax the rate limits enforced by Steam API, fill in your cookie information 
     ```
 
     This file contains session credentials: it is listed in `.gitignore` and must never be committed.
+    On POSIX systems, restrict its permissions after creating it:
+
+    ```bash
+    chmod 600 personal_info.json
+    ```
 
 </p>
 </details>
@@ -123,8 +132,8 @@ python market_arbitrage_with_foil_cards.py
 
 ### Command-line options
 
-Each script accepts command-line flags; run `<script> --help` for the full list.
-Boolean flags can be negated with a `--no-` prefix. For instance:
+Each script accepts command-line flags; run `<script> --help` for the full list, including defaults and units.
+Boolean flags can be negated with a `--no-` prefix. Prices ending in `_in_cents` are denominated in cents; other monetary inputs are in euros. For instance:
 
 ```bash
 # Find arbitrages (dry-run by default: no booster pack is crafted or sold):
@@ -135,6 +144,18 @@ python market_arbitrage.py --automatically-create-then-sell-booster-packs
 
 # Quick check of booster packs with a track record:
 python market_arbitrage.py --quick-check-with-tracked-booster-packs
+```
+
+All transaction-capable entry points are dry-run by default. Real booster pack creation and market sales require an explicit opt-in:
+
+```bash
+# Dry-run defaults:
+python -m src.batch_create_packs
+python -m src.inventory_utils
+
+# Opt in to real transactions (these can spend money and list items for sale):
+python -m src.batch_create_packs --create-booster-packs
+python -m src.inventory_utils --create-then-sell-booster-pack
 ```
 
 **Caveat**: make sure to manually check the goo value of cards with a tool such as [this bookmarklet](https://gaming.stackexchange.com/a/351941).
@@ -155,7 +176,7 @@ normal cards and for foil cards.
 
 For the gamble detector, we are interested in drop-rate estimates, when crafting badges, for items of Common rarity.
 
-Based on the data so far (1127 crafted badges):
+Based on the data so far (1025 crafted badges):
 -   the drop-rates for Profile Backgrounds and for Emoticons are different (reject null hypothesis with 95% confidence),
 -   conditionally to C/UC/R patterns, the drop-rates may be similar (fail to reject null hypothesis with 95% confidence).
 
