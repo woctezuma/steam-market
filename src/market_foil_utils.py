@@ -990,7 +990,7 @@ def download_missing_goo_details(
         ):
             metadata = metadata_by_cache_key[cache_key]
             previous_value = _get_cached_goo_value(all_goo_details, cache_key)
-            goo_value, _, attempts = query_goo_value_with_retries(
+            goo_value, status_code, attempts = query_goo_value_with_retries(
                 app_id=metadata["app_id"],
                 item_type=metadata["item_type"],
                 border_color=metadata["border_color"],
@@ -1014,8 +1014,14 @@ def download_missing_goo_details(
                 if previous_value is None:
                     all_goo_details[cache_key] = None
                     fetched_at.pop(cache_key, None)
+                disposition = (
+                    "keeping previous data"
+                    if previous_value is not None
+                    else "no previous value available"
+                )
                 print(
-                    f"Goo value refresh failed for {cache_key}; keeping previous data."
+                    f"Goo value refresh failed for {cache_key} "
+                    f"(status {status_code}, attempts {attempts}); {disposition}."
                 )
 
             if query_count % num_queries_between_save == 0:

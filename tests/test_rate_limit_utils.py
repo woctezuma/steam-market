@@ -71,6 +71,14 @@ class TestRateLimiterMethods(unittest.TestCase):
             rate_limit_utils.get_retry_backoff(
                 0,
                 0.5,
+                retry_after_seconds=1e100,
+            )
+            == rate_limit_utils.MAX_RETRY_DELAY_SECONDS
+        )
+        assert (
+            rate_limit_utils.get_retry_backoff(
+                0,
+                0.5,
                 retry_after_seconds=7.0,
             )
             == 7.0
@@ -107,6 +115,32 @@ class TestRateLimiterMethods(unittest.TestCase):
         assert rate_limit_utils.parse_retry_after("invalid") is None
         assert rate_limit_utils.parse_retry_after(str(10**1000)) is None
         assert rate_limit_utils.parse_retry_after(http_date, now=float("nan")) is None
+
+        huge_delta = rate_limit_utils.parse_retry_after(str(10**100))
+        assert huge_delta == 1e100
+        assert (
+            rate_limit_utils.get_retry_backoff(
+                0,
+                0.5,
+                retry_after_seconds=huge_delta,
+            )
+            == rate_limit_utils.MAX_RETRY_DELAY_SECONDS
+        )
+
+        far_future_delay = rate_limit_utils.parse_retry_after(
+            "Fri, 01 Jan 2100 00:00:00 GMT",
+            now=0.0,
+        )
+        assert far_future_delay is not None
+        assert far_future_delay > rate_limit_utils.MAX_RETRY_DELAY_SECONDS
+        assert (
+            rate_limit_utils.get_retry_backoff(
+                0,
+                0.5,
+                retry_after_seconds=far_future_delay,
+            )
+            == rate_limit_utils.MAX_RETRY_DELAY_SECONDS
+        )
 
     @staticmethod
     def test_invalid_retry_options_are_rejected() -> None:

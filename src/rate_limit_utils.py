@@ -12,6 +12,7 @@ DEFAULT_MAX_RETRIES = 2
 MAX_RETRY_COUNT = 5
 DEFAULT_RETRY_BACKOFF_SECONDS = 1.0
 MAX_RETRY_BACKOFF_SECONDS = 30.0
+MAX_RETRY_DELAY_SECONDS = 300.0
 _MAX_RETRIES_ERROR = "max_retries must be a non-negative integer."
 _MAX_RETRY_COUNT_ERROR = f"max_retries must not exceed {MAX_RETRY_COUNT}."
 _RETRY_BACKOFF_ERROR = "retry_backoff_seconds must be finite and non-negative."
@@ -76,7 +77,10 @@ def get_retry_backoff(
         and math.isfinite(retry_after_seconds)
         and retry_after_seconds >= 0
     ):
-        return max(backoff, retry_after_seconds)
+        return min(
+            MAX_RETRY_DELAY_SECONDS,
+            max(backoff, retry_after_seconds),
+        )
     return backoff
 
 
