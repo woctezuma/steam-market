@@ -10,6 +10,17 @@ dependencies = [
     "steamspypi==1.1.1",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "mypy==2.5.0",
+    "pre-commit==4.7.0",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "responses==0.26.3",
+    "ruff==0.15.21",
+    "types-requests==2.33.0.20261030",
+]
+
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"

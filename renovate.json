@@ -3,10 +3,9 @@
     "extends": [
         "config:base"
     ],
-    "pip_requirements": {
+    "pep621": {
         "fileMatch": [
-            "(^|/)requirements\\.txt$",
-            "(^|/)requirements-dev\\.txt$"
+            "(^|/)pyproject\\.toml$"
         ]
     }
 }
