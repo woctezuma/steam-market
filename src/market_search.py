@@ -3,9 +3,9 @@
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import requests
 from requests.exceptions import ConnectionError
@@ -14,6 +14,7 @@ from src.api_utils import STEAM_CURRENCY_NUMERIC_CODE, get_rate_limits
 from src.exceptions import MaxConsecutiveFailuresError, UnexpectedResponseError
 from src.http_utils import http_get, update_cookie_from_response
 from src.json_utils import load_json, save_json
+from src.market_types import SearchResultItem, SearchResults
 from src.personal_info import get_cookie_dict
 from src.rate_limit_utils import RateLimiter
 from src.tag_utils import get_tag_drop_rate_str
@@ -39,7 +40,7 @@ def get_steam_market_search_page_url() -> str:
 
 def parse_search_results_from_html(
     html_doc: str,
-) -> tuple[int | None, list[dict[str, Any]]]:
+) -> tuple[int | None, list[SearchResultItem]]:
     # The redesigned search page embeds its results in the SSR query cache.
     query_data = parse_ssr_query_data(html_doc)
 
@@ -48,7 +49,7 @@ def parse_search_results_from_html(
 
     # Normalize raw entries to the legacy search/render shape, with defaults for
     # missing keys, so that downstream consumers can rely on these fields.
-    results = [
+    results: list[SearchResultItem] = [
         {
             "hash_name": value["hash_name"],
             "sell_listings": value.get("sell_listings"),
@@ -164,14 +165,16 @@ def parse_price_text_to_cents(price_text: str | None) -> int:
     return int(raw_price) * 100
 
 
-def parse_market_action_search_results(result: dict[str, Any]) -> dict[str, Any]:
+def parse_market_action_search_results(
+    result: Mapping[str, Any],
+) -> SearchResults:
     # Normalize the /market/actions?q=Search response to the legacy search/render shape:
     # {"total_count": ..., "results": [{"hash_name", "sell_listings", "sell_price", "sell_price_text"}]}
     payload = result.get("data", result)
     if not isinstance(payload, dict):
         payload = {}
 
-    listings = []
+    listings: list[SearchResultItem] = []
     for item in payload.get("results") or []:
         asset_description = item.get("asset_description") or {}
         listing_hash = asset_description.get("market_hash_name")
@@ -255,18 +258,22 @@ def get_search_parameters(
 
 def parse_json_response(
     resp_data: requests.Response,
-) -> dict[str, Any] | None:
+) -> SearchResults | None:
     try:
         parsed_result = resp_data.json()
     except ValueError:
         return None
 
-    return parsed_result if isinstance(parsed_result, dict) else None
+    return (
+        cast("SearchResults", parsed_result)
+        if isinstance(parsed_result, dict)
+        else None
+    )
 
 
 def parse_actions_response(
     resp_data: requests.Response,
-) -> dict[str, Any] | None:
+) -> SearchResults | None:
     parsed_result = parse_json_response(resp_data)
 
     if parsed_result is None:
@@ -277,7 +284,7 @@ def parse_actions_response(
 
 def parse_ssr_response(
     resp_data: requests.Response,
-) -> dict[str, Any] | None:
+) -> SearchResults | None:
     total_count, results_list = parse_search_results_from_html(resp_data.text)
 
     return {"total_count": total_count, "results": results_list}
@@ -289,8 +296,8 @@ def fetch_search_route(
     *,
     cookie: dict[str, str],
     headers: dict[str, str] | None = None,
-    parse_response: Callable[[requests.Response], dict[str, Any] | None],
-) -> tuple[dict[str, Any] | None, dict[str, str], int | None]:
+    parse_response: Callable[[requests.Response], SearchResults | None],
+) -> tuple[SearchResults | None, dict[str, str], int | None]:
     # Fetch one search route. Returns (result, updated_cookie, status_code),
     # where result is None if the route failed for this page.
     try:
@@ -354,7 +361,7 @@ def get_all_listings(
         if num_listings is not None:
             print(f"[{start_index}/{num_listings}]")
 
-        result: dict[str, Any] | None = None
+        result: SearchResults | None = None
         status_code: int | None = None
         page_delta = delta_index
 

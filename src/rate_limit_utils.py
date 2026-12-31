@@ -1,11 +1,13 @@
 import time
 from collections.abc import Callable
 
+from src.market_types import RateLimits
+
 
 class RateLimiter:
     def __init__(
         self,
-        rate_limits: dict[str, int],
+        rate_limits: RateLimits,
         *,
         on_cooldown: Callable[[], None] | None = None,
     ) -> None:
